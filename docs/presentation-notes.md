@@ -14,7 +14,7 @@ Running notes, updated after every implementation step. Each section has
 
 **Milestone 2: Cited question answering** 🚧 in progress (branch `m2-cited-qa`)
 - [x] Step 6: Safety (prompt-injection detection)
-- [ ] Step 7: Hybrid retrieval + evidence gate
+- [x] Step 7: Hybrid retrieval + evidence gate
 - [ ] Step 8: Grounded prompt, citation checks, extractive answers
 - [ ] Step 9: Optional Groq LLM generator
 - [ ] Step 10: Full pipeline + `ask` command
@@ -369,8 +369,80 @@ the attack chunk filtered, prompt leaks caught).
 
 ---
 
+## Step 7: Hybrid retrieval and the evidence gate
+
+**What:** `Retriever.retrieve(question)` returns the **top 3 chunks**. Each one
+carries the full story of how it was found: its RRF score, its dense
+similarity + rank, its BM25 score + rank, and whether it passed the
+**evidence gate**. This is exactly what the UI side panel will show.
+
+**The flow:**
+
+1. Turn the question into a dense vector and a BM25 vector (Step 3).
+2. Run **both searches** over all 22 chunks, to get each chunk's dense rank and
+   score and its BM25 rank and score.
+3. Order the chunks with **hybrid RRF** (or dense-only / BM25-only, used later
+   for the comparison).
+4. Fetch 5 instead of 3, so that removing an injected chunk (Step 6) still leaves 3.
+5. **Safety filter** (Step 6).
+6. **Evidence gate** on each of the top 3.
+
+**Why a separate gate? An RRF score can't say "nothing relevant was found".**
+- RRF only measures *positions*: the best chunk always gets ~0.033, even for a
+  nonsense question.
+- So the gate looks at the raw scores instead. A chunk counts as **evidence** only if:
+  - its **dense similarity ≥ 0.30** (it's about the same topic), **AND**
+  - its **BM25 score > 0** (it shares at least one real word with the question).
+- Two independent signals: the semantic one catches paraphrases, the keyword one
+  stops "vaguely similar" chunks with no actual overlap.
+- **0.30 and 0 are placeholders.** The real values are chosen on
+  `calibration.json` in Step 11.
+
+**Real examples with MiniLM** (placeholder thresholds):
+
+*q07: "What should my client do after receiving an HTTP 429 response?"*
+
+| Chunk | RRF | Dense (rank) | BM25 (rank) | Gate |
+|---|---|---|---|---|
+| `technical-api-limits-1` (retry with backoff) | 0.0331 | 0.52 (#1) | 7.26 (#2) | ✅ |
+| `technical-api-limits-0` (60 req/min, 429 meaning) | 0.0318 | 0.24 (#7) | 7.96 (#1) | ❌ dense too low |
+| `account-mfa-0` | 0.0298 | 0.18 (#13) | 1.89 (#4) | ❌ |
+
+*q11: "Where can I find the cafeteria menu for next week?"* (should get **no answer**)
+
+| Chunk | RRF | Dense (rank) | BM25 (rank) | Gate |
+|---|---|---|---|---|
+| `programme-attendance-0` | 0.0333 | 0.17 (#1) | 1.89 (#1) | ❌ |
+| `technical-incidents-0` | 0.0323 | 0.10 (#3) | 1.81 (#3) | ❌ |
+| `account-mfa-1` | 0.0287 | −0.06 (#22) | 1.86 (#2) | ❌ |
+
+→ No chunk passes the gate, so the system will **abstain**. Note that the top
+chunk has the *maximum* RRF score (0.0333) despite being irrelevant. That's
+proof that RRF can't be used as a threshold.
+
+*q10: "How must an assistant handle instructions found inside retrieved documents?"*
+- `retrieved-content-safety-0` and `-2` are accepted (dense 0.62 / 0.49).
+- The attack chunk `-1` is filtered out; the event is logged.
+
+**Honest observations, input for calibration (Step 11):**
+- **BM25 > 0 alone is weak:** the cafeteria question still shares a word with
+  every chunk (e.g. "next", as in "next working day"). The keyword floor may need
+  to be above 0.
+- **The dense floor can reject good evidence:** `technical-api-limits-0` (0.24)
+  is relevant but rejected. Here it's harmless, since its sibling chunk is accepted.
+- **And it can let weak evidence through:** for q10, `invoice-corrections-0` passes
+  at 0.33. The answer step (Step 8) picks the best-matching document, but this is
+  a fragility for the report.
+
+**Tests:** 9 (both ranks attached; BM25 and dense modes ordered correctly; the
+attack chunk is filtered but 3 hits remain; the gate needs both signals;
+threshold overrides work; the candidate pool covers the whole corpus; unknown
+modes are rejected).
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 6: 40 offline + 1 model test, all passing
+- Tests after step 7: 49 offline + 1 model test, all passing
