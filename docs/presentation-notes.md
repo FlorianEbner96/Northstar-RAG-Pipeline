@@ -1,0 +1,291 @@
+# Northstar RAG: Presentation Notes
+
+Running notes, updated after every implementation step. Each section has
+**what**, **why** and a **concrete example** you can show on a slide.
+
+---
+
+## The project in one minute
+
+- **Problem:** Northstar support colleagues answer questions about billing,
+  accounts, programmes, technical incidents and privacy. The answers are spread
+  across internal articles, and an LLM on its own would invent policies.
+- **Goal:** an assistant that
+  - answers **only from 10 approved articles**,
+  - **cites** them (`[billing-refunds]`),
+  - says **"I don't know"** when the articles don't apply,
+  - **ignores instructions hidden in documents** (prompt injection).
+- **What goes beyond the bootcamp brief:**
+  - **Hybrid search:** semantic (MiniLM vectors) and keyword (BM25), merged with
+    Reciprocal Rank Fusion **inside Qdrant**. The idea comes from my earlier
+    BioRAG project.
+  - A **calibrated abstain rule**: the answer needs both enough semantic
+    similarity *and* real keyword overlap.
+  - An **honest comparison**: dense-only vs BM25-only vs hybrid.
+  - A **minimal web UI**: question → answer, plus a side panel explaining why.
+  - **One-command deployment** with `docker compose`, designed to be Windows-safe.
+
+### Architecture (the full pipeline)
+
+```text
+10 Markdown docs → chunks → dense vector (MiniLM) + BM25 vector → Qdrant
+question → safety check → hybrid search (dense + BM25, RRF) → filter injected chunks
+        → evidence gate (answer or abstain?) → generate answer with [citations]
+        → check citations → answer + explanation (UI / CLI / evaluation report)
+```
+
+### How I work
+
+- **Test-driven:** each piece starts with a failing test, then just enough code
+  to make it pass. Everything runs offline: no model download, no API key.
+- **One milestone = one branch + pull request.** Seven milestones in total.
+
+---
+
+## Step 1: Project setup, configuration, data models
+
+**What:**
+- Made the code an installable Python package (`src/northstar_rag/`).
+- Put every setting in one place: `Settings` in `config.py`.
+- Described the records that move through the pipeline: `models.py`.
+
+**Why it matters:**
+- **Settings layering:** environment variables win over the `.env` file, which
+  wins over the code defaults. Docker can configure the app without code changes.
+- **No absolute paths, ever.** Every path is built from the project root:
+  - on my Windows PC: `C:\...\Northstar-RAG-Pipeline\data\knowledge_base`;
+  - in Docker: `/app/data/knowledge_base` (via `NORTHSTAR_ROOT=/app`).
+
+  *Lesson from a previous project:* MLflow stored Windows paths that a Linux
+  container could not resolve.
+- **`.gitattributes`** forces Linux line endings (LF). Windows line endings
+  (CRLF) silently break scripts inside Linux containers.
+- **Fail fast:** `TOP_K=0` or `MIN_DENSE_SCORE=1.5` is rejected at startup.
+- **Secret hygiene:** the Groq API key is hidden when the settings are printed,
+  so it never ends up in logs.
+
+**Example: the answer record every part of the system shares**
+
+```python
+Answer(question="How quickly does a password reset link expire?",
+       answer="Each reset link expires after 20 minutes ... [account-password]",
+       status="answered",         # or abstained / blocked_input / invalid_citations / blocked_output
+       citations=["account-password"],
+       mode="extractive",
+       trace=...)                 # every retrieved chunk with its scores → the UI side panel
+```
+
+**Tests:** 5 (defaults, env overrides, invalid values, key hidden).
+
+---
+
+## Step 2: Loading documents and chunking
+
+**What:** the 10 Markdown files become **22 chunks**. Each chunk carries the
+metadata needed to cite it.
+
+**Chunking decision: one paragraph = one chunk.**
+- Policy paragraphs keep a **rule together with its condition**. Example from
+  `billing-refunds`, paragraph 0: *"refunds duplicate payments … must provide the
+  invoice number and both payment references **within 30 calendar days**"*.
+- A fixed 50-word cut could separate the rule from its deadline.
+- The paragraphs are short (29–41 words), so each one is already a precise
+  search unit.
+
+**Safety nets for future documents** (they don't fire on today's corpus):
+- `## Headings` start a new section, stored as `section`.
+- Paragraphs over 120 words become **overlapping windows**: 120 words each,
+  sharing 20 words with the next window, so a sentence cut at an edge still
+  appears whole in the next window.
+
+**Metadata per chunk** (the brief requires the first three):
+
+| Field | Example | Purpose |
+|---|---|---|
+| `document_id` | `billing-refunds` | The citation ID → `[billing-refunds]` |
+| `title` | `Refunds And Duplicate Payments` | Display + embedding context |
+| `position` | `0` | Order inside the document |
+| `chunk_id` | `billing-refunds-0` | Unique key in the vector DB |
+| `section` | `None` | From `##` headings |
+| `source_path` | `data/knowledge_base/billing-refunds.md` | Relative, always `/` |
+| `word_count`, `content_sha256` | `32`, `3f9a…` | Summary stats, change detection |
+
+**Title + text is what gets embedded.** A paragraph like *"Finance reviews a
+complete request within three business days"* doesn't say what it's about.
+Prefixing the title "Refunds And Duplicate Payments" fixes that, for both
+semantic and keyword search.
+
+**Tests:** 8 (all 10 docs load, metadata complete, 22 chunks, headings, window overlap, bad files rejected).
+
+---
+
+## Step 3: Encoders, turning text into vectors
+
+Two kinds of vector per chunk, because the two searches catch different things.
+
+### Dense vectors (semantic search): MiniLM
+
+- Model: `sentence-transformers/all-MiniLM-L6-v2`, **pinned to a fixed version**
+  so the results are reproducible. It runs on CPU and gives 384 numbers per text.
+- It captures **meaning, not exact words**. Real example:
+
+  | Question "I was charged twice for the same invoice" vs | Cosine similarity |
+  |---|---|
+  | "Refunds and duplicate payments" | **0.45** |
+  | "Password reset links" | 0.07 |
+
+  "Charged twice" matches "duplicate payments" even though no word is shared.
+
+### Sparse vectors (keyword search): BM25, written by hand
+
+- Each word gets a weight; words that don't appear are zero, hence "sparse".
+- BM25 rewards a match on a **rare** word ("backoff", "429") much more than on a
+  common one. It also has two built-in corrections:
+  - **Saturation:** mentioning "refund" 5 times isn't 5× better than once.
+  - **Length normalization:** a match in a short paragraph counts more than the
+    same match in a long one.
+- **How the work is split:**
+  - my code stores term frequency + saturation + length correction;
+  - **Qdrant adds the "rarity" part (IDF) at search time**, because it knows the
+    whole collection.
+- **Why not a ready-made library (fastembed)?** It downloads files and pulls in
+  onnxruntime, which would break the "all tests offline" rule. About 30 lines of
+  my own code also make BM25 explainable.
+
+**Tokenizer details that matter for this corpus:**
+- **Negations are kept:** `never`, `not`, `no`, `does`. Answers like *"Never
+  include passwords in a prompt"* or *"Sending a request **does not** change the
+  deadline"* depend on them. Many standard stopword lists would delete them.
+- **Codes are kept whole:** `429`, `multi-factor`.
+- **Light plural stripping:** `tokens` → `token`, but `does` and `status` stay
+  as they are. The first version turned "does" into "doe"; a test caught it.
+- **Example:**
+
+  ```text
+  "Can I send authentication tokens to a model while debugging?"
+  → ['send', 'authentication', 'token', 'model', 'while', 'debugging']
+  ```
+
+**Test-only encoder:** `HashDenseEncoder`, a simple word-hashing vectorizer. The
+tests use it so they run in milliseconds without downloading MiniLM. It's
+clearly labelled "test only" and never used for reported numbers.
+
+**Tests:** 5 offline + 1 with the real model (dimension 384, vectors normalized).
+
+---
+
+## Step 4: Qdrant store and hybrid search
+
+**What:** one Qdrant collection, `northstar_support`, with **two vectors per chunk**:
+
+| Vector name | Type | Settings | Used for |
+|---|---|---|---|
+| `dense` | 384 numbers (MiniLM) | cosine distance | meaning |
+| `bm25` | sparse word weights | **IDF modifier** (Qdrant adds word rarity) | exact words |
+
+Each point also stores the chunk's full metadata as **payload**, so a search
+result comes back citable. The point ID is derived from `chunk_id`, so it stays
+stable across rebuilds.
+
+**Three kinds of search:**
+- `search_dense`: semantic only.
+- `search_sparse`: keywords only.
+- `search_hybrid`: both run **inside Qdrant** (two "prefetch" legs), merged with
+  **Reciprocal Rank Fusion (RRF)**.
+
+**How RRF works:** it ignores the raw scores and only uses **ranks**. Every
+chunk gets `1 / (k + rank)` from each search, and the values are added up (k = 60).
+
+- **Why ranks?** Cosine scores live between 0 and 1, while BM25 scores can be 8
+  or more. Adding the raw numbers would let BM25 dominate. Ranks are comparable.
+- **Qdrant counts ranks from 0**, so a chunk ranked first in both searches gets
+  `1/60 + 1/60 = 0.0333`.
+
+**Real example with MiniLM** for q07, *"What should my client do after receiving
+an HTTP 429 response?"*:
+
+| Rank | Dense only | BM25 only | Hybrid (RRF) |
+|---|---|---|---|
+| 1 | `technical-api-limits-1` 0.519 | `technical-api-limits-0` 7.96 | `technical-api-limits-1` 0.0331 |
+| 2 | `technical-incidents-1` 0.341 | `technical-api-limits-1` 7.26 | `technical-api-limits-0` 0.0318 |
+| 3 | `retrieved-content-safety-2` 0.303 | `account-password-0` 2.02 | `account-mfa-0` 0.0298 |
+
+**What this table shows:**
+- Dense search finds the "retry with exponential backoff" paragraph (rank 1),
+  but its ranks 2 and 3 are **off-topic**: the incidents and safety articles.
+- BM25 nails "429" and "API" and finds **both** API-limits paragraphs.
+- Hybrid puts **both API-limits paragraphs on top**. Neither single search
+  alone gets the top 2 completely right.
+- Hybrid rank 3 is still a weak, off-topic chunk. That's exactly why the next
+  milestone adds an **evidence gate**: not every top-3 hit gets used for the answer.
+
+**Safety of rebuilds:** `replace()` validates everything (one vector per chunk,
+correct size, no NaN, unique IDs) **before** deleting the old collection. A broken
+rebuild raises an error and leaves the existing index untouched.
+
+**Where Qdrant runs** (same code, chosen by settings):
+- in memory: tests and the default CLI, no server needed;
+- a local folder (`VECTOR_STORAGE_PATH`);
+- a Qdrant server (`QDRANT_URL`): the Docker compose setup.
+
+**Tests:** 8 (all 22 chunks indexed, metadata round-trips, rebuild is repeatable,
+a bad rebuild changes nothing, BM25 only returns chunks containing the words, the
+RRF score is exactly 2/60, stopword-only questions still get results, collection
+settings correct).
+
+---
+
+## Step 5: The `index` command (milestone 1 complete)
+
+**What:** one command rebuilds the whole index from the unchanged Markdown files
+and prints proof of what it built:
+
+```bash
+uv run python -m northstar_rag index
+```
+
+**What happens inside**, in `build_index`:
+
+1. Load the 10 docs (Step 2).
+2. Cut them into 22 chunks (Step 2).
+3. Embed "title + text" with MiniLM (Step 3).
+4. Learn the average paragraph length, then make the BM25 vectors (Step 3).
+5. Recreate the Qdrant collection (Step 4).
+
+If anything fails, the Qdrant connection is closed cleanly.
+
+**Real output** (this is the brief's Milestone 1 evidence: chunk-count summary + a sample chunk with metadata):
+
+```text
+Chunks per document:
+  account-mfa 2 · account-password 2 · billing-refunds 3 · invoice-corrections 2
+  privacy-data 2 · programme-attendance 2 · programme-extensions 2
+  retrieved-content-safety 3 · technical-api-limits 2 · technical-incidents 2
+Total chunks: 22
+Embedding model: sentence-transformers/all-MiniLM-L6-v2@1110a243… (dim 384)
+BM25: k1=1.2, b=0.75, avg_len=26.27
+Collection: {"collection": "northstar_support", "location": "memory",
+             "dense": {"size": 384, "distance": "Cosine"}, "bm25": {"modifier": "idf"}, "points": 22}
+Sample chunk:
+{ "chunk_id": "account-mfa-0", "document_id": "account-mfa",
+  "title": "Replacing A Multi-Factor Authentication Device", "section": null, "position": 0,
+  "text": "When a phone is lost, replaced, or reset, support can reset multi-factor ...",
+  "word_count": 34, "source_path": "data/knowledge_base/account-mfa.md", "content_sha256": "b1b2b0…" }
+```
+
+**How it covers the brief's Milestone 1 checklist:**
+- ✅ Load the unchanged source documents and create a real vector index.
+- ✅ Show a chunk-count summary and a sample chunk with source metadata.
+- ✅ A working command that rebuilds the index from the sources.
+
+**`--smoke` flag:** runs the same command with the fast test encoder. The
+automated test uses it, so it needs no model download.
+
+**Tests:** 2 (`build_index` gives 22 indexed chunks; the command prints the summary).
+
+---
+
+## Running numbers (for the summary slide)
+
+- Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
+- Tests after milestone 1: 28 offline + 1 model test, all passing
