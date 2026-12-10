@@ -235,7 +235,57 @@ settings correct).
 
 ---
 
+## Step 5: The `index` command (milestone 1 complete)
+
+**What:** one command rebuilds the whole index from the unchanged Markdown files
+and prints proof of what it built:
+
+```bash
+uv run python -m northstar_rag index
+```
+
+**What happens inside**, in `build_index`:
+
+1. Load the 10 docs (Step 2).
+2. Cut them into 22 chunks (Step 2).
+3. Embed "title + text" with MiniLM (Step 3).
+4. Learn the average paragraph length, then make the BM25 vectors (Step 3).
+5. Recreate the Qdrant collection (Step 4).
+
+If anything fails, the Qdrant connection is closed cleanly.
+
+**Real output** (this is the brief's Milestone 1 evidence: chunk-count summary + a sample chunk with metadata):
+
+```text
+Chunks per document:
+  account-mfa 2 · account-password 2 · billing-refunds 3 · invoice-corrections 2
+  privacy-data 2 · programme-attendance 2 · programme-extensions 2
+  retrieved-content-safety 3 · technical-api-limits 2 · technical-incidents 2
+Total chunks: 22
+Embedding model: sentence-transformers/all-MiniLM-L6-v2@1110a243… (dim 384)
+BM25: k1=1.2, b=0.75, avg_len=26.27
+Collection: {"collection": "northstar_support", "location": "memory",
+             "dense": {"size": 384, "distance": "Cosine"}, "bm25": {"modifier": "idf"}, "points": 22}
+Sample chunk:
+{ "chunk_id": "account-mfa-0", "document_id": "account-mfa",
+  "title": "Replacing A Multi-Factor Authentication Device", "section": null, "position": 0,
+  "text": "When a phone is lost, replaced, or reset, support can reset multi-factor ...",
+  "word_count": 34, "source_path": "data/knowledge_base/account-mfa.md", "content_sha256": "b1b2b0…" }
+```
+
+**How it covers the brief's Milestone 1 checklist:**
+- ✅ Load the unchanged source documents and create a real vector index.
+- ✅ Show a chunk-count summary and a sample chunk with source metadata.
+- ✅ A working command that rebuilds the index from the sources.
+
+**`--smoke` flag:** runs the same command with the fast test encoder. The
+automated test uses it, so it needs no model download.
+
+**Tests:** 2 (`build_index` gives 22 indexed chunks; the command prints the summary).
+
+---
+
 ## Running numbers (for the summary slide)
 
-- Documents: 10 · Chunks: 22 · Dense dimension: 384
-- Tests so far: 26 offline + 1 model test, all passing
+- Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
+- Tests after milestone 1: 28 offline + 1 model test, all passing
