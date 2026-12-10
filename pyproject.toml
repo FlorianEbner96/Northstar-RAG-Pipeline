@@ -15,16 +15,32 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "qdrant-client>=1.18.0",
     "sentence-transformers>=5.5.1",
+    "fastapi>=0.167.0",
+    "uvicorn>=0.56.0",
 ]
 
 [dependency-groups]
 dev = [
     "ipykernel>=7.3.0",
     "pytest>=9.0.3",
+    "ruff>=0.17.7",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["model: needs the real embedding model (deselect with -m 'not model')"]
+addopts = "-m 'not model'"
+
+[tool.ruff]
+line-length = 100
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "northstar_rag"
 
 [tool.uv]
 required-version = ">=0.13.5"
