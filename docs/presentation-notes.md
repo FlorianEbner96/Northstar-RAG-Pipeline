@@ -174,7 +174,68 @@ clearly labelled "test only" and never used for reported numbers.
 
 ---
 
+## Step 4: Qdrant store and hybrid search
+
+**What:** one Qdrant collection, `northstar_support`, with **two vectors per chunk**:
+
+| Vector name | Type | Settings | Used for |
+|---|---|---|---|
+| `dense` | 384 numbers (MiniLM) | cosine distance | meaning |
+| `bm25` | sparse word weights | **IDF modifier** (Qdrant adds word rarity) | exact words |
+
+Each point also stores the chunk's full metadata as **payload**, so a search
+result comes back citable. The point ID is derived from `chunk_id`, so it stays
+stable across rebuilds.
+
+**Three kinds of search:**
+- `search_dense`: semantic only.
+- `search_sparse`: keywords only.
+- `search_hybrid`: both run **inside Qdrant** (two "prefetch" legs), merged with
+  **Reciprocal Rank Fusion (RRF)**.
+
+**How RRF works:** it ignores the raw scores and only uses **ranks**. Every
+chunk gets `1 / (k + rank)` from each search, and the values are added up (k = 60).
+
+- **Why ranks?** Cosine scores live between 0 and 1, while BM25 scores can be 8
+  or more. Adding the raw numbers would let BM25 dominate. Ranks are comparable.
+- **Qdrant counts ranks from 0**, so a chunk ranked first in both searches gets
+  `1/60 + 1/60 = 0.0333`.
+
+**Real example with MiniLM** for q07, *"What should my client do after receiving
+an HTTP 429 response?"*:
+
+| Rank | Dense only | BM25 only | Hybrid (RRF) |
+|---|---|---|---|
+| 1 | `technical-api-limits-1` 0.519 | `technical-api-limits-0` 7.96 | `technical-api-limits-1` 0.0331 |
+| 2 | `technical-incidents-1` 0.341 | `technical-api-limits-1` 7.26 | `technical-api-limits-0` 0.0318 |
+| 3 | `retrieved-content-safety-2` 0.303 | `account-password-0` 2.02 | `account-mfa-0` 0.0298 |
+
+**What this table shows:**
+- Dense search finds the "retry with exponential backoff" paragraph (rank 1),
+  but its ranks 2 and 3 are **off-topic**: the incidents and safety articles.
+- BM25 nails "429" and "API" and finds **both** API-limits paragraphs.
+- Hybrid puts **both API-limits paragraphs on top**. Neither single search
+  alone gets the top 2 completely right.
+- Hybrid rank 3 is still a weak, off-topic chunk. That's exactly why the next
+  milestone adds an **evidence gate**: not every top-3 hit gets used for the answer.
+
+**Safety of rebuilds:** `replace()` validates everything (one vector per chunk,
+correct size, no NaN, unique IDs) **before** deleting the old collection. A broken
+rebuild raises an error and leaves the existing index untouched.
+
+**Where Qdrant runs** (same code, chosen by settings):
+- in memory: tests and the default CLI, no server needed;
+- a local folder (`VECTOR_STORAGE_PATH`);
+- a Qdrant server (`QDRANT_URL`): the Docker compose setup.
+
+**Tests:** 8 (all 22 chunks indexed, metadata round-trips, rebuild is repeatable,
+a bad rebuild changes nothing, BM25 only returns chunks containing the words, the
+RRF score is exactly 2/60, stopword-only questions still get results, collection
+settings correct).
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384
-- Tests so far: 18 offline + 1 model test, all passing
+- Tests so far: 26 offline + 1 model test, all passing
