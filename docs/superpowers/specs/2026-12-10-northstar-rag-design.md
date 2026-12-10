@@ -338,6 +338,25 @@ One branch and PR per milestone:
   submission answers) and optional GitHub Actions (ruff + pytest + compose smoke
   test, from BioRAG).
 
+### 6.14 Brief coverage additions
+
+- **Milestone evidence in the README:** paste the real output of `index` (chunk
+  count per doc and a sample chunk with metadata), one supported cited `ask`, one
+  abstaining `ask`, and one injection case (q10-style, showing the safety event).
+- **Version record:** the report config section lists the embedding model, its
+  revision hash, the `sentence-transformers` and `qdrant-client` versions, the
+  Qdrant server version (when used), the collection config (vector names, sizes,
+  distance, IDF modifier), the chunking parameters, `TOP_K`, `CANDIDATE_K`, RRF k,
+  both gate thresholds and the generation mode.
+- **Freeze evidence:** thresholds are committed in the M2 PR before the
+  `questions.json` evaluation runs in M4. The report states this and links the commit.
+- **Docker is optional for reviewers:** the full brief path (`uv sync`, `index`,
+  `ask`, `calibrate`, `evaluate`, `pytest`) works without Docker or a Qdrant
+  server, using in-memory Qdrant. Compose is the demo path.
+- **Explanations the brief asks for** (chunk size and overlap, heading and paragraph
+  handling, retrieval metadata, how to rebuild the index, provider and model) go in
+  the README "Design decisions" section.
+
 ## 7. Left to the builder
 
 - Exact chunk window numbers, stopword list and the faithfulness overlap X.
