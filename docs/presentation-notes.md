@@ -48,6 +48,19 @@ Running notes, updated after every implementation step. Each section has
   - Rules: never copy or adapt questions from `questions.json`, and never edit the
     supplied labels. If the thresholds change, it's a new, documented freeze.
   - Also goes into the report's recommendations (Step 13).
+- [ ] **Paraphrases in extractive mode** (found while trying the UI).
+  - *"…billed twice on the same **invoice**?"* is answered, but
+    *"…billed twice on the same **order**?"* abstains (`generator_fallback`).
+  - Search and gate work: `billing-refunds-0` is #1 and accepted (dense 0.43).
+  - The extractive answer step needs a word anchor (title word, shared phrase or
+    number), and "billed twice" / "order" share none with "duplicate payments" / "invoice".
+  - It can't simply be loosened: cal05 (a refund policy that doesn't exist, must abstain)
+    has almost the same dense score (0.44). The word anchor is what separates them.
+  - Options:
+    1. Groq mode: no anchor check, the LLM reads for meaning. Needs a key; test on cal05 too.
+    2. A small synonym list (billed/charged twice → duplicate, order → invoice). Needs a
+       re-run of the evaluation, documented as a change made after it.
+  - Add both questions to the extended calibration set.
 
 ---
 
