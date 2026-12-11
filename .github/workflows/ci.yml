@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# A newer push to the same branch makes an in-flight run obsolete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # uv reads .python-version and the lock; on Linux the lock already points
+      # torch at the CPU-only index, so no CUDA download.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check src tests
+
+      # Offline suite: hash encoder, in-memory Qdrant, no model download, no API key.
+      - name: Test
+        run: uv run pytest -q
+
+  compose:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start app + Qdrant
+        run: docker compose up --build -d
+
+      # A successful build only proves the Dockerfile parses. This proves the
+      # stack serves: Qdrant is reachable, the baked-in model loads offline,
+      # the index is built and a supported question gets a cited answer.
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/health > health.json 2>/dev/null \
+               && grep -q '"status":"ok"' health.json; then
+              break
+            fi
+            sleep 2
+          done
+          echo "--- /health"; cat health.json; echo
+          grep -q '"status":"ok"' health.json
+          grep -q '"chunks":22' health.json
+          grep -q '"qdrant":"http://qdrant:6333"' health.json
+
+          echo "--- /ask (q05)"
+          curl -fsS -X POST http://127.0.0.1:8000/ask \
+            -H "Content-Type: application/json" \
+            -d '{"question":"How quickly does a password reset link expire?"}' | tee ask.json
+          echo
+          grep -q '"status":"answered"' ask.json
+          grep -q 'account-password' ask.json
+
+      - name: Logs
+        if: always()
+        run: docker compose logs
+
+      - name: Stop
+        if: always()
+        run: docker compose down -v
