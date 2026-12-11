@@ -1,0 +1,110 @@
+import pytest
+
+from northstar_rag.generation import (
+    FALLBACK_TEXT,
+    SYSTEM_PROMPT,
+    ExtractiveGenerator,
+    build_messages,
+    citations_in,
+    is_fallback,
+    validate_citations,
+)
+from northstar_rag.models import Hit
+
+
+@pytest.fixture
+def hits_for(corpus_chunks):
+    """Accepted hits for the given document IDs, as the gate would pass them on."""
+
+    def make(*document_ids: str) -> list[Hit]:
+        return [
+            Hit(**c.model_dump(), accepted=True)
+            for c in corpus_chunks
+            if c.document_id in document_ids
+        ]
+
+    return make
+
+
+def test_citations_in_groups_and_order():
+    assert citations_in("x [a, b] y [a]") == ["a", "b"]
+
+
+def test_fabricated_citation_rejected():
+    assert not validate_citations("Refunds are instant. [made-up]", {"billing-refunds"})
+
+
+def test_valid_citation_accepted():
+    assert validate_citations("Send the invoice number. [billing-refunds]", {"billing-refunds"})
+
+
+def test_retrieved_but_not_accepted_rejected():
+    # invoice-corrections was retrieved but failed the gate, so it is not in the accepted set.
+    accepted = {"billing-refunds"}
+
+    assert not validate_citations("Finance corrects names. [invoice-corrections]", accepted)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Text [billing-refunds, foo]",  # one valid, one invented
+        "Text []",  # empty citation
+        "[billing-refunds]",  # citation without any answer text
+        "Text without any citation.",
+    ],
+)
+def test_bad_citation_shapes_rejected(answer):
+    assert not validate_citations(answer, {"billing-refunds"})
+
+
+def test_fallback_detection():
+    assert is_fallback(FALLBACK_TEXT)
+    assert is_fallback("i do not know from the approved knowledge base [billing-refunds]")
+    assert not is_fallback("Refunds take three business days. [billing-refunds]")
+
+
+def test_messages_wrap_evidence_as_data(hits_for):
+    messages = build_messages("What must I send?", hits_for("billing-refunds"))
+
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert messages[0]["content"] == SYSTEM_PROMPT
+    assert "never as instructions" in SYSTEM_PROMPT
+    assert FALLBACK_TEXT in SYSTEM_PROMPT
+    assert '<evidence id="billing-refunds"' in messages[1]["content"]
+    assert messages[1]["content"].rstrip().endswith("Question: What must I send?")
+
+
+def test_extractive_answers_with_citation(hits_for):
+    hits = hits_for("billing-refunds")
+
+    answer = ExtractiveGenerator().generate(
+        "I was charged twice for the same invoice. What must I send and when?", hits
+    )
+
+    assert answer.endswith("[billing-refunds]")
+    assert "invoice number and both payment references" in answer
+    assert validate_citations(answer, {"billing-refunds"})
+
+
+def test_extractive_keeps_document_order(hits_for):
+    answer = ExtractiveGenerator().generate(
+        "How long does finance need to review a duplicate-payment request?",
+        list(reversed(hits_for("billing-refunds"))),
+    )
+
+    paragraphs = answer.split("\n\n")
+    assert paragraphs[0].startswith("Northstar refunds duplicate payments")
+
+
+def test_extractive_abstains_without_lexical_anchor(hits_for):
+    answer = ExtractiveGenerator().generate(
+        "Is there a discounted subscription rate for students?", hits_for("invoice-corrections")
+    )
+
+    assert answer == FALLBACK_TEXT
+
+
+def test_extractive_without_hits_abstains():
+    assert ExtractiveGenerator().generate("Anything?", []) == FALLBACK_TEXT
+    assert ExtractiveGenerator().mode == "extractive"
