@@ -178,16 +178,27 @@ def calibrate(cases_path: str, smoke: bool) -> None:
 @click.option(
     "--output",
     "output_path",
-    default="reports/evaluation_report.md",
-    show_default=True,
-    help="Where to write the markdown report.",
+    default=None,
+    help="Where to write the markdown report. Default (only for a real run on "
+    "questions.json): reports/evaluation_report.md.",
 )
 @click.option("--smoke", is_flag=True, help="Use the offline hash encoder (tests only).")
-def evaluate(cases_path: str, output_path: str, smoke: bool) -> None:
+def evaluate(cases_path: str, output_path: str | None, smoke: bool) -> None:
     """Run every case end to end, compare dense/bm25/hybrid, and write the report."""
 
     settings = Settings.from_env()
     cases_file = settings.project_root / cases_path
+    official = cases_file.resolve() == settings.questions_file.resolve() and not smoke
+    official_report = settings.reports_dir / "evaluation_report.md"
+    if output_path is None and official:
+        output_path = official_report.relative_to(settings.project_root).as_posix()
+    elif output_path is None or (
+        not official and (settings.project_root / output_path).resolve() == official_report
+    ):
+        raise click.UsageError(
+            "Only a real run on questions.json may write reports/evaluation_report.md; "
+            "pass --output <file> for smoke or calibration runs."
+        )
     calibration = json.loads(
         (settings.reports_dir / "calibration.json").read_text(encoding="utf-8")
     )
@@ -219,7 +230,7 @@ def evaluate(cases_path: str, output_path: str, smoke: bool) -> None:
         encoding="utf-8",
     )
     click.echo(f"Wrote {output_path}")
-    if cases_file.resolve() == settings.questions_file.resolve() and not smoke:
+    if official:
         results = settings.reports_dir / "evaluation_results.json"
         payload = results_payload(summary, ablation_final, config)
         payload["rows"] = [r.model_dump() for r in summary.rows]
