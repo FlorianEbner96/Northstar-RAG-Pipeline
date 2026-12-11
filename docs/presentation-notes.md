@@ -19,11 +19,11 @@ Running notes, updated after every implementation step. Each section has
 - [x] Step 9: Optional Groq LLM generator
 - [x] Step 10: Full pipeline + `ask` command
 
-**Milestone 3: Calibrate and freeze thresholds** ✅ complete (branch `m3-calibration`, PR pending)
+**Milestone 3: Calibrate and freeze thresholds** ✅ merged (PR #3)
 - [x] Step 11: Threshold grid on `calibration.json`, freeze values
 
-**Milestone 4: Evaluation and report**
-- [ ] Step 12: Metrics + dense vs BM25 vs hybrid comparison
+**Milestone 4: Evaluation and report** 🚧 in progress (branch `m4-evaluation`)
+- [x] Step 12: Metrics + dense vs BM25 vs hybrid comparison
 - [ ] Step 13: `evaluation_report.md` + written analysis
 
 **Milestone 5: Web app**
@@ -35,6 +35,19 @@ Running notes, updated after every implementation step. Each section has
 
 **Milestone 7: Docs**
 - [ ] Step 17: README, fresh-clone check, optional CI
+
+## Follow-ups (later)
+
+- [ ] **Enlarge the calibration set: 6 questions is far too few.** The frozen
+  thresholds (dense 0.35 / BM25 0.0) rest on only 3 answerable and 3 unanswerable
+  cases, so "6/6 correct" says little about how stable 0.35 is.
+  - Idea: write ~20–30 extra *calibration* questions in a **separate file**
+    (e.g. `data/evaluation/calibration_extended.json`): paraphrases, near-miss
+    topics like cal04–06, multi-source questions.
+  - Then rerun `calibrate` and check whether the safe zone (0.30–0.45) holds.
+  - Rules: never copy or adapt questions from `questions.json`, and never edit the
+    supplied labels. If the thresholds change, it's a new, documented freeze.
+  - Also goes into the report's recommendations (Step 13).
 
 ---
 
@@ -741,10 +754,76 @@ case, grid counting on a mini set, refusing `questions.json`, frozen values pinn
 
 ---
 
+## Step 12: Evaluation metrics and the retrieval comparison
+
+**What:** `evaluation.py` measures the system with the metrics the brief asks
+for. Every question goes through **the same `answer()`** as the CLI and the web app.
+
+**The rubric** (the brief: *"a metric without its rubric is not interpretable"*):
+
+| Metric | What it measures | For which questions |
+|---|---|---|
+| **recall@3** | Share of the expected documents found in the top 3 chunks | answerable ones |
+| **MRR@3** | 1 / rank of the first correct chunk (rank 1 → 1.0, rank 2 → 0.5, not found → 0) | answerable ones |
+| **Answer relevance** | Share of the required key facts (e.g. "invoice number", "30") in the answer; a wrong "I don't know" scores 0 | answerable ones |
+| **Citation correctness** | Answered, and every citation is one of the expected sources | answerable ones |
+| **Faithfulness** | Is every cited sentence backed by its cited chunk? Extractive: copied **word for word**. LLM: ≥ 60 % of its content words appear in the cited chunk, and nothing is left uncited | answered ones |
+| **Decision accuracy** | Answered when it should, abstained when it should (blocked = wrong) | all |
+
+- **Retrieval metrics** (recall, MRR) are measured **before the gate**, so they
+  judge the search itself.
+- **Answer metrics** judge what the user actually gets.
+
+**Why faithfulness ≠ citation correctness:** an answer can cite the right
+document and still claim something the document doesn't say. Faithfulness
+checks the **content** against the cited text (the brief's point, with a link to RAGAS).
+- For extractive answers this is exact: the text must be a verbatim copy.
+- For LLM paraphrases, word overlap is only a **proxy**. It can't detect a
+  flipped meaning ("does" vs "does not" share all the other words), so LLM
+  answers still need human review.
+
+**The comparison (ablation):** the same questions with three search strategies
+(dense only / BM25 only / hybrid), measured by recall@3 and MRR. It answers the
+question: *does hybrid search actually help?*
+
+**First real numbers, on the calibration set** (MiniLM, extractive; not the final evaluation):
+
+| Metric | Value |
+|---|---|
+| recall@3 | 1.000 |
+| MRR@3 | 0.833 |
+| Answer relevance | 0.667 |
+| Citation correctness | 0.667 |
+| Faithfulness | 1.000 |
+| Decision accuracy | 1.000 |
+
+| Search | recall@3 | MRR@3 |
+|---|---|---|
+| Dense only | 1.000 | 0.833 |
+| BM25 only | 1.000 | **1.000** |
+| Hybrid (RRF) | 1.000 | 0.833 |
+
+**Finding: cal01 is answered from the wrong document.**
+- Question: *"Which payment details must I include when reporting a duplicate charge?"*
+- The system answered from `invoice-corrections`: *"…Duplicate charges follow
+  the refund procedure in the separate billing policy."* That's faithful and
+  correctly cited, but it **misses the key facts** (invoice number, payment
+  references) that sit in `billing-refunds`.
+- Cause: both chunks share exactly **4 words** with the question. On a tie, the
+  extractive answerer keeps the retrieval order, and hybrid ranked the invoice chunk first.
+- This is why decision accuracy alone isn't enough: the decision ("answer") was
+  right, but the answer was weak. Relevance and citation correctness caught it.
+
+**Tests:** 7 (recall, MRR, whole-term coverage, literal support, word-overlap
+support incl. uncited claims, full evaluate on a mini set incl. a blocked question,
+ablation shape).
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after milestone 3: 88 offline + 1 model test, all passing
+- Tests after step 12: 95 offline + 1 model test, all passing
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built
