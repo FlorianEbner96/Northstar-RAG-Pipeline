@@ -19,7 +19,5 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Generated reference-solution artifacts
+# Optional on-disk Qdrant index (VECTOR_STORAGE_PATH)
 storage/
-solution/reports/*.json
-!solution/reports/reference_evaluation.md

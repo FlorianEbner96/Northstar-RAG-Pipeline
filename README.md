@@ -287,9 +287,8 @@ in Qdrant is `uuid5(NAMESPACE_URL, chunk_id)`, so re-indexing is idempotent.
   is wrapped in `<evidence id=… title=…>` tags, and the system prompt treats it as data,
   never as instructions. Provider errors are raised, never silently replaced by
   extractive answers.
-- `.env.example` also lists Mistral, OpenRouter, Google and OpenAI settings. Those are
-  used by the reference implementation in `solution/`, which shares this environment.
-  This project reads only the Groq settings.
+- `.env.example` also lists Mistral, OpenRouter, Google and OpenAI settings from the
+  original course template. This project reads only the Groq settings.
 - **Citation validation:** every answer needs at least one citation, and every citation
   must name a document whose chunk passed the gate. Otherwise the whole answer is
   rejected (`invalid_citations`).
@@ -333,12 +332,6 @@ server (as compose does).
 | `GET /health` | `{"status", "chunks", "mode", "qdrant"}` |
 
 Questions over 2,000 characters return 422. An empty question abstains with `empty_question`.
-
-## Reference solution
-
-[solution/](solution/) contains the bootcamp's reference implementation, which uses
-dense-only retrieval with Qdrant local mode. It was used for comparison and is not
-modified. See [solution/README.md](solution/README.md).
 
 ## References and further reading
 

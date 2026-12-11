@@ -2,7 +2,6 @@
 .env
 .git
 storage
-solution
 docs
 tests
 **/__pycache__
