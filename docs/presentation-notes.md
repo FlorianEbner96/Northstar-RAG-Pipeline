@@ -30,11 +30,11 @@ Running notes, updated after every implementation step. Each section has
 - [x] Step 14: FastAPI service
 - [x] Step 15: Single-page UI (answer + side panel)
 
-**Milestone 6: Docker** 🚧 in progress (branch `m6-docker`)
+**Milestone 6: Docker** ✅ merged (PR #8)
 - [x] Step 16: Dockerfile + `docker compose` (app + Qdrant)
 
-**Milestone 7: Docs**
-- [ ] Step 17: README, fresh-clone check, optional CI
+**Milestone 7: Docs** 🚧 in progress (branch `m7-docs-ci`)
+- [x] Step 17: README, fresh-clone check, optional CI
 
 ## Follow-ups (later)
 
@@ -1009,6 +1009,33 @@ answer, UI in a real browser (4 demo questions), `down` + `up` again still works
 
 **Small surprise:** the planned base image tag didn't exist anymore (uv 0.13 images are
 built on Debian 13 "trixie"), so both stages now use trixie.
+
+---
+
+## Step 17: README, fresh-clone check and CI
+
+**What:** the README is now the front page of the project for anyone who opens the repo:
+- what it is, the screenshot and the headline results;
+- an architecture diagram (mermaid, rendered by GitHub) and a module table;
+- **two quickstarts:** without Docker (`uv sync` + 6 commands) and with Docker (1 command);
+- **milestone evidence:** real, freshly generated outputs for `index`, a cited answer, an
+  abstention (with the "max RRF but irrelevant" lesson), the q10 injection case, and a
+  blocked override;
+- **design decisions**, each with a *why*: chunking, metadata, BM25 + IDF in Qdrant,
+  RRF k = 60, the gate and calibration, the provider, rebuilding the index, Windows/Docker;
+- a link to the evaluation report, where the 4 submission questions are answered.
+
+**Fresh-clone check** ("does it work for someone who has never seen it?"):
+- clone into an empty folder, no `.env`, `uv sync`, `pytest` → **109 passed** on Windows;
+- the same in a Linux container → **109 passed**, ruff clean, torch `2.14.1+cpu` (no CUDA).
+
+**CI (GitHub Actions):** runs automatically on every push and PR, in two jobs:
+1. `test`: install with uv, ruff, the offline test suite;
+2. `compose`: build the real Docker stack, wait for `/health`, ask the password question,
+   and check that the answer cites `account-password`.
+
+Why: a reviewer sees a green ✓ on the PR, which proves the project installs and runs on
+a clean machine, not just on my laptop.
 
 ---
 
