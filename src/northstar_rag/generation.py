@@ -3,7 +3,7 @@
 Two generators share one contract (`generate(question, hits) -> str`):
 - ExtractiveGenerator: deterministic, no API key. It copies the accepted passages
   of the best-matching document and cites them. Used for the reproducible report.
-- GroqGenerator (Task 9): an LLM writes the answer from the same evidence.
+- GroqGenerator: an LLM (via Groq) writes the answer from the same evidence.
 
 Whatever produced the text, it is untrusted output: `validate_citations` checks
 it before anything is shown.
@@ -12,7 +12,7 @@ it before anything is shown.
 import re
 from difflib import get_close_matches
 from itertools import pairwise
-from typing import Protocol
+from typing import Any, Protocol
 
 from .encoders import tokenize
 from .models import Hit
@@ -114,3 +114,41 @@ class ExtractiveGenerator:
             (h for h in hits if h.document_id == best.document_id), key=lambda h: h.position
         )
         return "\n\n".join(f"{h.text} [{h.document_id}]" for h in same_doc)
+
+
+class GroqGenerator:
+    """Live LLM answers via Groq. Used only when GROQ_API_KEY is set.
+
+    Provider errors are raised, never silently replaced by an extractive answer:
+    a report must not mix the two modes without saying so.
+    """
+
+    def __init__(self, api_key: str, model: str, client: Any | None = None) -> None:
+        if not api_key:
+            raise ValueError("A Groq API key is required for live generation.")
+        self.model = model
+        self.mode = f"groq/{model}"
+        if client is None:
+            from langchain.chat_models import init_chat_model  # imported only for live use
+            from pydantic import SecretStr
+
+            client = init_chat_model(
+                model,
+                model_provider="groq",
+                api_key=SecretStr(api_key),
+                temperature=0,
+                timeout=30,
+                max_retries=0,
+                max_tokens=1024,
+            )
+        self.client = client
+
+    def generate(self, question: str, hits: list[Hit]) -> str:
+        response = self.client.invoke(build_messages(question, hits))
+        reason = str(response.response_metadata.get("finish_reason", "")).lower()
+        if reason != "stop":
+            raise ValueError(f"Incomplete provider response (finish_reason={reason!r}).")
+        text = str(response.text)  # LangChain returns a str-like TextAccessor
+        if not text.strip():
+            raise ValueError("The provider returned no answer text.")
+        return text

@@ -16,7 +16,7 @@ Running notes, updated after every implementation step. Each section has
 - [x] Step 6: Safety (prompt-injection detection)
 - [x] Step 7: Hybrid retrieval + evidence gate
 - [x] Step 8: Grounded prompt, citation checks, extractive answers
-- [ ] Step 9: Optional Groq LLM generator
+- [x] Step 9: Optional Groq LLM generator
 - [ ] Step 10: Full pipeline + `ask` command
 
 **Milestone 3: Calibrate and freeze thresholds**
@@ -522,8 +522,58 @@ order, abstention without an anchor).
 
 ---
 
+## Step 9: Optional live LLM answers (Groq)
+
+**What:** `GroqGenerator`, a second answer writer with the same contract as
+the extractive one: `generate(question, accepted_chunks) → answer text`. It
+sends the grounded prompt from Step 8 to an LLM on **Groq** (model
+`openai/gpt-oss-20b`, via LangChain's `init_chat_model`).
+
+**When it's used:** only if `GROQ_API_KEY` is set in `.env`. Without a key, the
+system uses the extractive answers. The brief requires this
+*"deterministic no-key execution path"*.
+
+**Settings, and why:**
+
+| Setting | Value | Reason |
+|---|---|---|
+| `temperature` | 0 | Factual Q&A: same question → as similar an answer as possible |
+| `timeout` | 30 s | Don't hang the UI forever |
+| `max_retries` | 0 | Fail visibly instead of silently retrying |
+| `max_tokens` | 1024 | Support answers are short; caps the cost |
+
+**Fail loudly, never fake:**
+- If the model stops early (`finish_reason` ≠ `stop`, e.g. it hit the token
+  limit) or returns empty text, it raises an error.
+- If Groq is down or the key is wrong, the error is shown. The system **does not
+  quietly switch to extractive answers**, because a report that secretly mixes the
+  two modes would be misleading.
+
+**Same safety for LLM answers:** whatever the LLM writes still goes through the
+**citation check** (Step 8) and the **output safety check** (Step 6), wired up in Step 10.
+
+**Testing without a key:** a fake "stub" chat model stands in for Groq. It records
+what was sent and returns a canned reply, so the tests prove that:
+- exactly our grounded prompt is sent;
+- incomplete or empty replies are rejected;
+- a missing key is refused;
+- building the real client makes no network call, and the key never appears in its printout.
+
+**Extractive vs LLM, a good discussion point:**
+
+| | Extractive (default) | Groq LLM |
+|---|---|---|
+| Needs API key / internet | No | Yes |
+| Reproducible | 100% | Mostly (temperature 0) |
+| Answer style | Copies whole paragraphs (wordy) | Short, tailored phrasing |
+| Faithfulness check | Easy: the text is literally in the source | Harder: paraphrases need a rubric or human review |
+
+**Tests:** 6 (all offline with the stub).
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 8: 63 offline + 1 model test, all passing
+- Tests after step 9: 69 offline + 1 model test, all passing

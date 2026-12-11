@@ -1,9 +1,12 @@
+from types import SimpleNamespace
+
 import pytest
 
 from northstar_rag.generation import (
     FALLBACK_TEXT,
     SYSTEM_PROMPT,
     ExtractiveGenerator,
+    GroqGenerator,
     build_messages,
     citations_in,
     is_fallback,
@@ -108,3 +111,60 @@ def test_extractive_abstains_without_lexical_anchor(hits_for):
 def test_extractive_without_hits_abstains():
     assert ExtractiveGenerator().generate("Anything?", []) == FALLBACK_TEXT
     assert ExtractiveGenerator().mode == "extractive"
+
+
+class StubChatModel:
+    """Stands in for the Groq chat model: records the messages, returns a canned reply."""
+
+    def __init__(self, text="Send the invoice number. [billing-refunds]", finish_reason="stop"):
+        self.reply = SimpleNamespace(text=text, response_metadata={"finish_reason": finish_reason})
+        self.received = None
+
+    def invoke(self, messages):
+        self.received = messages
+        return self.reply
+
+
+def test_groq_returns_text(hits_for):
+    generator = GroqGenerator("test-key", "openai/gpt-oss-20b", client=StubChatModel())
+
+    answer = generator.generate("What must I send?", hits_for("billing-refunds"))
+
+    assert answer == "Send the invoice number. [billing-refunds]"
+    assert generator.mode == "groq/openai/gpt-oss-20b"
+
+
+def test_groq_passes_built_messages(hits_for):
+    stub = StubChatModel()
+    hits = hits_for("billing-refunds")
+
+    GroqGenerator("test-key", "m", client=stub).generate("What must I send?", hits)
+
+    assert stub.received == build_messages("What must I send?", hits)
+
+
+def test_groq_incomplete_raises(hits_for):
+    generator = GroqGenerator("test-key", "m", client=StubChatModel(finish_reason="length"))
+
+    with pytest.raises(ValueError, match="Incomplete"):
+        generator.generate("What must I send?", hits_for("billing-refunds"))
+
+
+def test_groq_empty_raises(hits_for):
+    generator = GroqGenerator("test-key", "m", client=StubChatModel(text="   "))
+
+    with pytest.raises(ValueError, match="no answer text"):
+        generator.generate("What must I send?", hits_for("billing-refunds"))
+
+
+def test_groq_requires_key():
+    with pytest.raises(ValueError):
+        GroqGenerator("", "openai/gpt-oss-20b")
+
+
+def test_groq_builds_real_client_offline():
+    # Constructing the LangChain client makes no network call; only invoke() would.
+    generator = GroqGenerator("gsk_fake_key_for_test", "openai/gpt-oss-20b")
+
+    assert generator.mode == "groq/openai/gpt-oss-20b"
+    assert "gsk_fake_key_for_test" not in repr(generator.client)
