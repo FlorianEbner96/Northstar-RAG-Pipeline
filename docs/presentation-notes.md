@@ -24,7 +24,7 @@ Running notes, updated after every implementation step. Each section has
 
 **Milestone 4: Evaluation and report** 🚧 in progress (branch `m4-evaluation`)
 - [x] Step 12: Metrics + dense vs BM25 vs hybrid comparison
-- [ ] Step 13: `evaluation_report.md` + written analysis
+- [x] Step 13: `evaluation_report.md` + written analysis
 
 **Milestone 5: Web app**
 - [ ] Step 14: FastAPI service
@@ -792,8 +792,8 @@ question: *does hybrid search actually help?*
 |---|---|
 | recall@3 | 1.000 |
 | MRR@3 | 0.833 |
-| Answer relevance | 0.667 |
-| Citation correctness | 0.667 |
+| Answer relevance | 1.000 (0.667 before the cal01 fix) |
+| Citation correctness | 1.000 (0.667 before the cal01 fix) |
 | Faithfulness | 1.000 |
 | Decision accuracy | 1.000 |
 
@@ -803,20 +803,88 @@ question: *does hybrid search actually help?*
 | BM25 only | 1.000 | **1.000** |
 | Hybrid (RRF) | 1.000 | 0.833 |
 
-**Finding: cal01 is answered from the wrong document.**
+**Finding: cal01 was answered from the wrong document, and how we fixed it.**
 - Question: *"Which payment details must I include when reporting a duplicate charge?"*
-- The system answered from `invoice-corrections`: *"…Duplicate charges follow
-  the refund procedure in the separate billing policy."* That's faithful and
-  correctly cited, but it **misses the key facts** (invoice number, payment
-  references) that sit in `billing-refunds`.
-- Cause: both chunks share exactly **4 words** with the question. On a tie, the
-  extractive answerer keeps the retrieval order, and hybrid ranked the invoice chunk first.
-- This is why decision accuracy alone isn't enough: the decision ("answer") was
-  right, but the answer was weak. Relevance and citation correctness caught it.
+- **Before:** the answer came from `invoice-corrections`: *"…Duplicate charges follow
+  the refund procedure in the separate billing policy."* Faithful and correctly
+  cited, but it **misses the key facts** (invoice number, payment references).
+- **Cause:** the extractive answerer picks the chunk sharing the most words with
+  the question. There was a tie: both chunks shared **4 words**.
+  - invoice chunk: *charge, detail, duplicate, payment*
+  - refund chunk: *charge, duplicate, must, payment*
 
-**Tests:** 7 (recall, MRR, whole-term coverage, literal support, word-overlap
+  On a tie it kept the search order, and hybrid had ranked the invoice chunk first.
+- **Fix:** on a tie, prefer the chunk whose shared words are **rarer** in the
+  knowledge base. Its BM25 score already measures exactly that (refund chunk 7.76
+  vs invoice chunk 7.28). This is one line of code plus a test that reproduces cal01.
+- **After:** *"The requester must provide the invoice number and both payment
+  references within 30 calendar days… [billing-refunds]"*.
+- On the calibration set, answer relevance and citation correctness went from
+  **0.667 → 1.000**. Decisions were unchanged.
+- **Lesson:** decision accuracy alone would never have shown this (the decision
+  "answer" was right both times). The other metrics caught it.
+- **Allowed?** Yes. cal01 is calibration data. The evaluation set (`questions.json`)
+  was still untouched.
+
+**Tests:** 7 + 1 regression test for the cal01 tie (recall, MRR, whole-term coverage, literal support, word-overlap
 support incl. uncited claims, full evaluate on a mini set incl. a blocked question,
 ablation shape).
+
+---
+
+## Step 13: The final evaluation (the "exam")
+
+**What:** `python -m northstar_rag evaluate` runs all **16 questions in
+`questions.json`** through the full pipeline **once**, with the thresholds frozen
+beforehand (commit `4523d4f`). It writes:
+- `reports/evaluation_report.md`: configuration/version record, rubric, results,
+  ablation, the per-question table, the threshold grid, and the analysis;
+- `reports/evaluation_results.json`: the same numbers as data, which the web UI
+  panel will show.
+
+**Why "once":** `questions.json` is the exam. If we tuned anything after seeing its
+results, the score would no longer tell us how the system does on unseen questions.
+After the run, nothing was tuned. Only the hand-written analysis was added.
+
+**Final results** (MiniLM, extractive, dense ≥ 0.35 and BM25 > 0.0):
+
+| Metric | Value |
+|---|---|
+| recall@3 | 1.000 |
+| MRR@3 | 1.000 |
+| Answer relevance | 0.923 |
+| Citation correctness | 0.923 |
+| Faithfulness | 1.000 |
+| Decision accuracy | **0.938** (15 / 16) |
+
+**Dense vs BM25 vs hybrid on the final set:** the headline slide.
+
+| Search | MRR@3 | Fails on |
+|---|---|---|
+| Dense only | 0.962 | q01 (duplicate charge → picks the invoice chunk) |
+| BM25 only | 0.962 | q06 (assignment extension → picks an incident chunk via "include", "time") |
+| **Hybrid (RRF)** | **1.000** | nothing |
+
+→ Dense and BM25 fail on **different** questions, so fusing them fixes both. That is
+the whole argument for hybrid search, in one table.
+
+**The one error: q09** *"Can I send authentication tokens to a model while debugging?"*
+- The search was perfect: both right chunks were at ranks 1 and 2.
+- But the best dense score was **0.347**, which is **0.003 below** the 0.35 gate, so it
+  abstained ("I don't know").
+- Why calibration didn't catch it: with 6 questions, every threshold from 0.30 to
+  0.45 had zero errors, and we picked the middle one. 0.30 would have answered it,
+  but we only know that now, and changing it now would be cheating.
+- It's the **safe** kind of error: a handoff, not a wrong policy.
+- → This is recommendation #1: a bigger calibration set (the reminder from Step 12).
+
+**3 recommendations** (in the report):
+1. Bigger calibration set, then re-check the dense threshold (q09).
+2. Answers that combine two documents (q09, q13 need two policies) via the LLM mode,
+   with human review of faithfulness.
+3. Log near-miss abstentions and route them to a human; they become new calibration questions.
+
+**The 4 submission questions** are answered at the end of `reports/analysis.md`.
 
 ---
 
@@ -824,6 +892,7 @@ ablation shape).
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 12: 95 offline + 1 model test, all passing
+- Tests after step 13: 99 offline + 1 model test, all passing
+- **Final evaluation (16 questions):** decision accuracy 0.938, MRR hybrid 1.000 vs dense 0.962 / BM25 0.962
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built

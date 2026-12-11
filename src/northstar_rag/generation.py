@@ -96,7 +96,9 @@ class ExtractiveGenerator:
         def overlap(hit: Hit) -> int:
             return len(query_terms & set(tokenize(hit.text)))
 
-        best = max(hits, key=overlap)  # ties keep the retrieval order
+        # On an overlap tie, prefer the chunk whose shared words are rarer in the
+        # corpus: its BM25 score (IDF-weighted) measures exactly that.
+        best = max(hits, key=lambda h: (overlap(h), h.bm25_score))
         if overlap(best) == 0:
             return FALLBACK_TEXT
 
