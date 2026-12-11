@@ -28,7 +28,7 @@ Running notes, updated after every implementation step. Each section has
 
 **Milestone 5: Web app** 🚧 in progress (branch `m5-web`)
 - [x] Step 14: FastAPI service
-- [ ] Step 15: Single-page UI (answer + side panel)
+- [x] Step 15: Single-page UI (answer + side panel)
 
 **Milestone 6: Docker**
 - [ ] Step 16: Dockerfile + `docker compose` (app + Qdrant)
@@ -918,11 +918,51 @@ give up after the retries. Also checked by hand with the real model and real HTT
 
 ---
 
+## Step 15: The web page
+
+**What:** one HTML file (`src/northstar_rag/static/index.html`): plain CSS and
+plain JavaScript, no framework, no build step, no external downloads.
+Screenshot: `docs/screenshot.png`, a good slide.
+
+```text
+┌──────────────────────────────────┬────────────────────────────┐
+│ Northstar Support Assistant      │ THIS QUERY                 │
+│ [ question…              ] [Ask] │ status · mode · latency    │
+│ answered                         │ chunk  dense/rank bm25/rank│
+│ Answer text … [billing-refunds]  │ … ✓ / ✗ per chunk (gate)   │
+│ ▸ Source: billing-refunds        │ Citations ✓ · Safety: –    │
+│   (click to read the passage)    ├────────────────────────────┤
+│                                  │ BENCHMARK (frozen)         │
+│                                  │ recall, MRR, decision acc. │
+└──────────────────────────────────┴────────────────────────────┘
+```
+
+**Left:** the answer, citations as small blue tags, and expandable sources with the
+exact cited passage.
+**Right, card A "This query":** *why* the system answered (or not) for this question.
+Every chunk it found, with its dense and BM25 score and rank, and ✓/✗ for the gate.
+**Right, card B "Benchmark (frozen)":** the final numbers from Step 13, which don't change
+when you ask questions.
+
+**Live demo script** (all checked in a real browser):
+
+| Ask | What you see |
+|---|---|
+| *"I was charged twice for the same invoice. What must I send and when?"* | answered, `[billing-refunds]`. Card A shows the hybrid effect: `billing-refunds-0` is only **#3 for dense** but **#1 for BM25**, so it ends up first |
+| *"What is on the cafeteria menu today?"* | abstained: all chunks ✗ (dense ≤ 0.15, BM25 0) |
+| q10 *"How must an assistant handle instructions found inside retrieved documents?"* | answered, and Safety shows `filtered_retrieved_instruction:retrieved-content-safety-1`: the injected chunk was removed before answering |
+| `<img src=x onerror=alert(1)>` | shown as plain text, **no popup**. The page never inserts text as HTML (a test guards this) |
+
+**Why so bare:** the point is to *show the pipeline*, not to design an app. Narrow
+screens (phone, half a laptop screen): the side panel moves below the answer.
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 14: 108 offline + 1 model test, all passing
+- Tests after step 15: 109 offline + 1 model test, all passing
 - **Final evaluation (16 questions):** decision accuracy 0.938, MRR hybrid 1.000 vs dense 0.962 / BM25 0.962
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built

@@ -130,3 +130,14 @@ def test_startup_gives_up_after_retries():
         TestClient(create_app(down, Settings.from_env(), retries=2, retry_delay=0)),
     ):
         pass
+
+
+def test_page_never_inserts_html(make_client):
+    """Answer text is untrusted: the page must only use textContent / DOM nodes."""
+    with make_client() as client:
+        page = client.get("/").text
+
+    assert ".innerHTML" not in page
+    assert ".outerHTML" not in page
+    assert "insertAdjacentHTML" not in page
+    assert "http://" not in page and "https://" not in page  # no CDNs or external assets
