@@ -26,12 +26,12 @@ Running notes, updated after every implementation step. Each section has
 - [x] Step 12: Metrics + dense vs BM25 vs hybrid comparison
 - [x] Step 13: `evaluation_report.md` + written analysis
 
-**Milestone 5: Web app** 🚧 in progress (branch `m5-web`)
+**Milestone 5: Web app** ✅ merged (PR #7)
 - [x] Step 14: FastAPI service
 - [x] Step 15: Single-page UI (answer + side panel)
 
-**Milestone 6: Docker**
-- [ ] Step 16: Dockerfile + `docker compose` (app + Qdrant)
+**Milestone 6: Docker** 🚧 in progress (branch `m6-docker`)
+- [x] Step 16: Dockerfile + `docker compose` (app + Qdrant)
 
 **Milestone 7: Docs**
 - [ ] Step 17: README, fresh-clone check, optional CI
@@ -968,6 +968,47 @@ when you ask questions.
 
 **Why so bare:** the point is to *show the pipeline*, not to design an app. Narrow
 screens (phone, half a laptop screen): the side panel moves below the answer.
+
+---
+
+## Step 16: Docker (`docker compose up`)
+
+**What:** one command starts the whole system in two containers:
+
+```text
+docker compose up --build      →  open http://localhost:8000
+┌──────────────────────────┐        ┌──────────────────────────┐
+│ app (our image)          │ ─────► │ qdrant (official image)  │
+│ FastAPI + page + MiniLM  │  :6333 │ vector database server   │
+│ port 8000                │        │ data in a named volume   │
+└──────────────────────────┘        └──────────────────────────┘
+```
+
+**Why each design choice:**
+- **Two build stages:** stage 1 installs everything with uv and downloads MiniLM; stage 2
+  copies only the finished result into a clean Python image. No build tools in the final image.
+- **The model is baked in** (`HF_HUB_OFFLINE=1`): the container never downloads anything at
+  runtime, and it always uses the exact pinned model revision.
+- **CPU-only torch on Linux:** torch is 769 MB instead of about 4 GB of NVIDIA libraries.
+  Windows keeps its normal torch, and both use **the same version, 2.14.1**.
+- **Windows-safe:** no folders from your PC are mounted into the containers (the classic
+  Windows path problem from earlier projects); the data is copied into the image. Line
+  endings are forced to LF.
+- **App waits for Qdrant:** compose starts the app only when Qdrant is healthy, and the app
+  itself also retries (Step 14).
+- **Secrets never in the image:** `.env` is excluded from the build and read only when the
+  container starts. Checked: the image alone contains no API keys.
+- **Runs as a normal user** (`app`, uid 10001), not as root.
+
+**Proof it's the same system:** the full evaluation run *inside* the container, against the
+real Qdrant server, gives **identical numbers**: decision accuracy 0.938, hybrid MRR 1.000
+vs dense and BM25 0.962. That also confirms q16 (a question with no BM25 words) works on the server.
+
+**Checked:** both containers healthy, `/health` shows `qdrant: http://qdrant:6333`, cited
+answer, UI in a real browser (4 demo questions), `down` + `up` again still works.
+
+**Small surprise:** the planned base image tag didn't exist anymore (uv 0.13 images are
+built on Debian 13 "trixie"), so both stages now use trixie.
 
 ---
 

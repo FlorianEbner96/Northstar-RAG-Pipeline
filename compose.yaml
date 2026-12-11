@@ -1,0 +1,28 @@
+# docker compose up --build   ->  http://localhost:8000
+# No host bind mounts: data and model are inside the image, Qdrant uses a named volume.
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.0 # server minor version matches qdrant-client 1.20
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: # optional: GROQ_API_KEY etc. are read at runtime, never baked into the image
+      - path: .env
+        required: false
+    environment: # wins over .env
+      QDRANT_URL: http://qdrant:6333
+      VECTOR_STORAGE_PATH: ""
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+volumes:
+  qdrant_data:
