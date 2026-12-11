@@ -33,7 +33,7 @@ Running notes, updated after every implementation step. Each section has
 **Milestone 6: Docker** ✅ merged (PR #8)
 - [x] Step 16: Dockerfile + `docker compose` (app + Qdrant)
 
-**Milestone 7: Docs** 🚧 in progress (branch `m7-docs-ci`)
+**Milestone 7: Docs** ✅ merged (PR #9); reference `solution/` removed (PR #10)
 - [x] Step 17: README, fresh-clone check, optional CI
 
 ## Follow-ups (later)
@@ -1039,11 +1039,27 @@ a clean machine, not just on my laptop.
 
 ---
 
+## Final review
+
+A review pass over the whole codebase (self-review: read every module, then tried the
+risky cases for real):
+- **Bug found and fixed:** a test-mode run (`evaluate --smoke`, fake encoder) or a run on
+  the calibration questions silently **overwrote the official report** with wrong numbers.
+  Now only a real run on `questions.json` may write `reports/evaluation_report.md`; anything
+  else must name its own `--output` file. Test first (it failed, and even overwrote the
+  report while failing, which proved the bug), then the fix.
+- **Checked, no problem:** 60 parallel questions to the web server, 20 at a time, all
+  consistent and no errors; the official evaluation run reproduces the committed report exactly.
+- **Known, deferred:** see "Follow-ups" (paraphrases, calibration size) and the minor
+  points in the final PR.
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 15: 109 offline + 1 model test, all passing
+- Tests after the final review: 110 offline + 1 model test, all passing
 - **Final evaluation (16 questions):** decision accuracy 0.938, MRR hybrid 1.000 vs dense 0.962 / BM25 0.962
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built

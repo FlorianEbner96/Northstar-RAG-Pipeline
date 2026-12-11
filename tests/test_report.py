@@ -96,3 +96,22 @@ def test_evaluate_smoke_writes_report(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "| cal01 |" in out.read_text(encoding="utf-8")
+
+
+def _official_report_bytes():
+    from northstar_rag.config import Settings
+
+    return (Settings.from_env().reports_dir / "evaluation_report.md").read_bytes()
+
+
+def test_smoke_evaluate_cannot_overwrite_official_report():
+    before = _official_report_bytes()
+    for args in (
+        ["evaluate", "--smoke", "--cases", "data/evaluation/calibration.json"],
+        ["evaluate", "--smoke", "--output", "reports/evaluation_report.md"],
+    ):
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 2, result.output
+        assert "--output" in result.output
+
+    assert _official_report_bytes() == before
