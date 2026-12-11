@@ -9,8 +9,11 @@ import click
 from .calibration import load_cases, run_grid, select
 from .config import Settings
 from .encoders import DenseEncoder, HashDenseEncoder, SentenceTransformerEncoder
+from .evaluation import ablation
+from .evaluation import evaluate as run_evaluation
 from .indexing import build_index
 from .pipeline import RAGPipeline
+from .report import METRICS, render_report, report_config, results_payload
 
 
 def _dense_encoder(settings: Settings, smoke: bool) -> DenseEncoder:
@@ -161,3 +164,63 @@ def calibrate(cases_path: str, smoke: bool) -> None:
             encoding="utf-8",
         )
         click.echo(f"Wrote {out.relative_to(settings.project_root).as_posix()}")
+
+
+@cli.command()
+@click.option(
+    "--cases",
+    "cases_path",
+    default="data/evaluation/questions.json",
+    show_default=True,
+    help="Labelled cases to evaluate.",
+)
+@click.option(
+    "--output",
+    "output_path",
+    default="reports/evaluation_report.md",
+    show_default=True,
+    help="Where to write the markdown report.",
+)
+@click.option("--smoke", is_flag=True, help="Use the offline hash encoder (tests only).")
+def evaluate(cases_path: str, output_path: str, smoke: bool) -> None:
+    """Run every case end to end, compare dense/bm25/hybrid, and write the report."""
+
+    settings = Settings.from_env()
+    cases_file = settings.project_root / cases_path
+    calibration = json.loads(
+        (settings.reports_dir / "calibration.json").read_text(encoding="utf-8")
+    )
+    analysis_file = settings.reports_dir / "analysis.md"
+    analysis = (
+        analysis_file.read_text(encoding="utf-8")
+        if analysis_file.exists()
+        else "_Analysis not written yet._"
+    )
+    pipeline = RAGPipeline(settings, dense=_dense_encoder(settings, smoke))
+    try:
+        summary = run_evaluation(pipeline, load_cases(cases_file))
+        ablation_final = ablation(pipeline, load_cases(cases_file))
+        ablation_calibration = ablation(pipeline, load_cases(settings.calibration_file))
+        config = report_config(pipeline)
+    finally:
+        pipeline.close()
+
+    for key, label in METRICS:
+        value = getattr(summary, key)
+        click.echo(f"  {label:<22} {'n/a' if value is None else f'{value:.3f}'}")
+    for mode, m in ablation_final.items():
+        click.echo(f"  {mode:<7} recall@3 {m['recall_at_k']:.3f}  MRR {m['mrr']:.3f}")
+
+    out = settings.project_root / output_path
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        render_report(summary, ablation_final, ablation_calibration, calibration, config, analysis),
+        encoding="utf-8",
+    )
+    click.echo(f"Wrote {output_path}")
+    if cases_file.resolve() == settings.questions_file.resolve() and not smoke:
+        results = settings.reports_dir / "evaluation_results.json"
+        payload = results_payload(summary, ablation_final, config)
+        payload["rows"] = [r.model_dump() for r in summary.rows]
+        results.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        click.echo("Wrote reports/evaluation_results.json")
