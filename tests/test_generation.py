@@ -168,3 +168,18 @@ def test_groq_builds_real_client_offline():
 
     assert generator.mode == "groq/openai/gpt-oss-20b"
     assert "gsk_fake_key_for_test" not in repr(generator.client)
+
+
+def test_extractive_overlap_tie_prefers_rarer_terms(corpus_chunks):
+    """cal01: two chunks share 4 question words each; the one matching rarer words
+    (higher BM25 score) must win, not whichever the retrieval ranked first."""
+    by_id = {c.chunk_id: c for c in corpus_chunks}
+    hits = [
+        Hit(**by_id["invoice-corrections-1"].model_dump(), bm25_score=7.28, accepted=True),
+        Hit(**by_id["billing-refunds-0"].model_dump(), bm25_score=7.76, accepted=True),
+    ]
+    answer = ExtractiveGenerator().generate(
+        "Which payment details must I include when reporting a duplicate charge?", hits
+    )
+    assert "[billing-refunds]" in answer
+    assert "[invoice-corrections]" not in answer

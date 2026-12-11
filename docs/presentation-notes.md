@@ -792,8 +792,8 @@ question: *does hybrid search actually help?*
 |---|---|
 | recall@3 | 1.000 |
 | MRR@3 | 0.833 |
-| Answer relevance | 0.667 |
-| Citation correctness | 0.667 |
+| Answer relevance | 1.000 (0.667 before the cal01 fix) |
+| Citation correctness | 1.000 (0.667 before the cal01 fix) |
 | Faithfulness | 1.000 |
 | Decision accuracy | 1.000 |
 
@@ -803,18 +803,30 @@ question: *does hybrid search actually help?*
 | BM25 only | 1.000 | **1.000** |
 | Hybrid (RRF) | 1.000 | 0.833 |
 
-**Finding: cal01 is answered from the wrong document.**
+**Finding: cal01 was answered from the wrong document, and how we fixed it.**
 - Question: *"Which payment details must I include when reporting a duplicate charge?"*
-- The system answered from `invoice-corrections`: *"…Duplicate charges follow
-  the refund procedure in the separate billing policy."* That's faithful and
-  correctly cited, but it **misses the key facts** (invoice number, payment
-  references) that sit in `billing-refunds`.
-- Cause: both chunks share exactly **4 words** with the question. On a tie, the
-  extractive answerer keeps the retrieval order, and hybrid ranked the invoice chunk first.
-- This is why decision accuracy alone isn't enough: the decision ("answer") was
-  right, but the answer was weak. Relevance and citation correctness caught it.
+- **Before:** the answer came from `invoice-corrections`: *"…Duplicate charges follow
+  the refund procedure in the separate billing policy."* Faithful and correctly
+  cited, but it **misses the key facts** (invoice number, payment references).
+- **Cause:** the extractive answerer picks the chunk sharing the most words with
+  the question. There was a tie: both chunks shared **4 words**.
+  - invoice chunk: *charge, detail, duplicate, payment*
+  - refund chunk: *charge, duplicate, must, payment*
 
-**Tests:** 7 (recall, MRR, whole-term coverage, literal support, word-overlap
+  On a tie it kept the search order, and hybrid had ranked the invoice chunk first.
+- **Fix:** on a tie, prefer the chunk whose shared words are **rarer** in the
+  knowledge base. Its BM25 score already measures exactly that (refund chunk 7.76
+  vs invoice chunk 7.28). This is one line of code plus a test that reproduces cal01.
+- **After:** *"The requester must provide the invoice number and both payment
+  references within 30 calendar days… [billing-refunds]"*.
+- On the calibration set, answer relevance and citation correctness went from
+  **0.667 → 1.000**. Decisions were unchanged.
+- **Lesson:** decision accuracy alone would never have shown this (the decision
+  "answer" was right both times). The other metrics caught it.
+- **Allowed?** Yes. cal01 is calibration data. The evaluation set (`questions.json`)
+  was still untouched.
+
+**Tests:** 7 + 1 regression test for the cal01 tie (recall, MRR, whole-term coverage, literal support, word-overlap
 support incl. uncited claims, full evaluate on a mini set incl. a blocked question,
 ablation shape).
 
@@ -824,6 +836,6 @@ ablation shape).
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 12: 95 offline + 1 model test, all passing
+- Tests after step 12: 96 offline + 1 model test, all passing
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built
