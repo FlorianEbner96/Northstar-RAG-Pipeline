@@ -17,6 +17,7 @@ dependencies = [
     "sentence-transformers>=5.5.1",
     "fastapi>=0.167.0",
     "uvicorn>=0.56.0",
+    "torch>=2.14.1,<2.15",
 ]
 
 [dependency-groups]
@@ -46,3 +47,12 @@ module-name = "northstar_rag"
 required-version = ">=0.13.5"
 # Apply certificate fixes without adding unused runtime packages.
 constraint-dependencies = ["certifi>=2026.10.19", "pip>=26.2.2"]
+
+# CPU-only torch inside the Linux Docker image (no ~4 GB of CUDA); Windows/macOS keep PyPI torch.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
