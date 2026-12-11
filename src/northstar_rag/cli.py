@@ -1,6 +1,7 @@
 """Command line: `python -m northstar_rag <command>`."""
 
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -224,3 +225,18 @@ def evaluate(cases_path: str, output_path: str, smoke: bool) -> None:
         payload["rows"] = [r.model_dump() for r in summary.rows]
         results.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         click.echo("Wrote reports/evaluation_results.json")
+
+
+@cli.command()
+@click.option("--host", default=lambda: os.getenv("HOST", "127.0.0.1"), show_default="127.0.0.1")
+@click.option(
+    "--port", default=lambda: int(os.getenv("PORT", "8000")), show_default="8000", type=int
+)
+def serve(host: str, port: int) -> None:
+    """Start the web app (page, /ask, /metrics, /health)."""
+
+    import uvicorn
+
+    from .api import app
+
+    uvicorn.run(app, host=host, port=port)

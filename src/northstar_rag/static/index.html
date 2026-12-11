@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Northstar Support Assistant</title>
+<style>
+  :root {
+    --accent: #2f5fd0;
+    --ink: #1d1f23;
+    --muted: #6b7079;
+    --line: #e3e5e9;
+    --soft: #f6f7f9;
+    --ok: #1f7a46;
+    --bad: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background: #fff;
+  }
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 400px;
+    gap: 32px;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 40px 24px;
+  }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; padding: 24px 16px; }
+  }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 20px; }
+  h2 {
+    font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 12px;
+  }
+  form { display: flex; gap: 8px; }
+  input {
+    flex: 1; min-width: 0; padding: 10px 12px; font: inherit;
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  button {
+    padding: 10px 18px; font: inherit; font-weight: 600; color: #fff;
+    background: var(--accent); border: 0; border-radius: 8px; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin: 20px 0 8px; font-size: 13px; color: var(--muted); }
+  #status.answered { color: var(--ok); }
+  #status.blocked { color: var(--bad); }
+  #answer p { margin: 0 0 12px; }
+  .tag {
+    display: inline-block; margin-left: 2px; padding: 0 6px; font-size: 12px;
+    color: var(--accent); background: #eef2fc; border-radius: 4px; white-space: nowrap;
+  }
+  #sources { margin-top: 20px; }
+  details { border-top: 1px solid var(--line); padding: 8px 0; }
+  summary { cursor: pointer; font-size: 14px; }
+  details p { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .meta { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 4px; border-bottom: 1px solid var(--line); }
+  td { padding: 5px 4px; border-bottom: 1px solid var(--soft); }
+  td.num, th.num { text-align: right; }
+  .yes { color: var(--ok); font-weight: 600; }
+  .no { color: var(--bad); font-weight: 600; }
+  .empty { color: var(--muted); font-size: 13px; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .note { font-size: 12px; color: var(--muted); margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h1>Northstar Support Assistant</h1>
+    <form id="ask">
+      <input id="question" maxlength="2000" autocomplete="off" autofocus
+             placeholder="Ask a support question…" aria-label="Support question">
+      <button id="send" type="submit">Ask</button>
+    </form>
+    <div id="status" aria-live="polite"></div>
+    <div id="answer"></div>
+    <div id="sources"></div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>This query</h2>
+      <div id="query"><p class="empty">Ask a question to see how it was answered.</p></div>
+    </div>
+    <div class="card">
+      <h2>Benchmark (frozen)</h2>
+      <div id="bench"><p class="empty">Loading…</p></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+// Answer and source text is untrusted: everything goes in via textContent, never innerHTML.
+const $ = (id) => document.getElementById(id);
+const CITATION = /\[([^\[\]]*)\]/g;
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function num(value, digits) {
+  return value === null || value === undefined ? "n/a" : Number(value).toFixed(digits);
+}
+
+function renderAnswer(text) {
+  const box = $("answer");
+  box.replaceChildren();
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    const p = el("p");
+    let last = 0;
+    for (const match of paragraph.matchAll(CITATION)) {
+      p.append(paragraph.slice(last, match.index));
+      for (const id of match[1].split(",")) p.append(el("span", id.trim(), "tag"));
+      last = match.index + match[0].length;
+    }
+    p.append(paragraph.slice(last));
+    box.append(p);
+  }
+}
+
+function renderSources(data) {
+  const box = $("sources");
+  box.replaceChildren();
+  const hits = (data.trace && data.trace.hits) || [];
+  for (const doc of data.citations) {
+    const passages = hits.filter((h) => h.document_id === doc && h.accepted);
+    const details = el("details");
+    details.append(el("summary", `Source: ${doc}`));
+    for (const hit of passages) details.append(el("p", hit.text));
+    box.append(details);
+  }
+}
+
+function renderQuery(data) {
+  const box = $("query");
+  box.replaceChildren();
+  const trace = data.trace;
+  const status = data.abstention_reason ? `${data.status}: ${data.abstention_reason}` : data.status;
+  const latency = trace ? ` · ${num(trace.latency_ms, 0)} ms` : "";
+  box.append(el("div", `${status} · ${data.mode}${latency}`, "meta"));
+  if (!trace || trace.hits.length === 0) {
+    box.append(el("p", "No retrieval for this question.", "empty"));
+  } else {
+    box.append(el("div", `Gate: dense ≥ ${trace.min_dense_score} and bm25 > ${trace.min_bm25_score}`, "meta"));
+    const table = el("table");
+    const head = el("tr");
+    for (const [label, cls] of [["#"], ["chunk"], ["dense / rank", "num"], ["bm25 / rank", "num"], ["gate", "num"]]) {
+      head.append(el("th", label, cls));
+    }
+    table.append(head);
+    trace.hits.forEach((hit, i) => {
+      const row = el("tr");
+      row.append(el("td", String(i + 1)));
+      row.append(el("td", hit.chunk_id));
+      row.append(el("td", `${num(hit.dense_score, 2)} / ${hit.dense_rank ?? "–"}`, "num"));
+      row.append(el("td", `${num(hit.bm25_score, 2)} / ${hit.bm25_rank ?? "–"}`, "num"));
+      const gate = el("td", hit.accepted ? "✓" : "✗", "num");
+      gate.classList.add(hit.accepted ? "yes" : "no");
+      row.append(gate);
+      table.append(row);
+    });
+    box.append(table);
+  }
+  const citationCheck = data.status === "answered" ? "✓" : data.status === "invalid_citations" ? "✗ rejected" : "–";
+  const events = trace && trace.safety_events.length ? trace.safety_events.join(", ") : "–";
+  box.append(el("p", `Citations: ${citationCheck} · Safety: ${events}`, "note"));
+}
+
+async function ask(event) {
+  event.preventDefault();
+  const question = $("question").value;
+  $("send").disabled = true;
+  $("status").className = "";
+  $("status").textContent = "Thinking…";
+  try {
+    const response = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    if (!response.ok) throw new Error(response.status === 422 ? "Question too long (max 2,000 characters)." : `Server error ${response.status}`);
+    const data = await response.json();
+    const status = data.abstention_reason ? `${data.status}: ${data.abstention_reason}` : data.status;
+    $("status").textContent = status;
+    $("status").className = data.status === "answered" ? "answered" : data.status.startsWith("blocked") ? "blocked" : "";
+    renderAnswer(data.answer);
+    renderSources(data);
+    renderQuery(data);
+  } catch (error) {
+    $("status").className = "blocked";
+    $("status").textContent = error.message;
+  } finally {
+    $("send").disabled = false;
+  }
+}
+
+async function loadBenchmark() {
+  const box = $("bench");
+  const response = await fetch("/metrics").catch(() => null);
+  box.replaceChildren();
+  if (!response || !response.ok) {
+    box.append(el("p", "Not evaluated yet.", "empty"));
+    return;
+  }
+  const data = await response.json();
+  const m = data.metrics;
+  const list = el("dl");
+  for (const [label, value] of [
+    ["recall@3", m.recall_at_k], ["MRR@3", m.mrr], ["Decision accuracy", m.decision_accuracy],
+    ["Faithfulness", m.faithfulness], ["Answer relevance", m.answer_relevance],
+  ]) {
+    list.append(el("dt", label), el("dd", num(value, 3)));
+  }
+  box.append(list);
+  const a = data.ablation;
+  box.append(el("p", `MRR by search: hybrid ${num(a.hybrid.mrr, 3)} · dense ${num(a.dense.mrr, 3)} · bm25 ${num(a.bm25.mrr, 3)}`, "note"));
+  box.append(el("p", `${data.n_cases} questions · ${data.config.generation_mode} · thresholds frozen in ${data.config.freeze_commit}`, "note"));
+}
+
+$("ask").addEventListener("submit", ask);
+loadBenchmark();
+</script>
+</body>
+</html>

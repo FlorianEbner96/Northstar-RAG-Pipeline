@@ -22,13 +22,13 @@ Running notes, updated after every implementation step. Each section has
 **Milestone 3: Calibrate and freeze thresholds** ✅ merged (PR #3)
 - [x] Step 11: Threshold grid on `calibration.json`, freeze values
 
-**Milestone 4: Evaluation and report** 🚧 in progress (branch `m4-evaluation`)
+**Milestone 4: Evaluation and report** ✅ merged (PRs #4, #5)
 - [x] Step 12: Metrics + dense vs BM25 vs hybrid comparison
 - [x] Step 13: `evaluation_report.md` + written analysis
 
-**Milestone 5: Web app**
-- [ ] Step 14: FastAPI service
-- [ ] Step 15: Single-page UI (answer + side panel)
+**Milestone 5: Web app** 🚧 in progress (branch `m5-web`)
+- [x] Step 14: FastAPI service
+- [x] Step 15: Single-page UI (answer + side panel)
 
 **Milestone 6: Docker**
 - [ ] Step 16: Dockerfile + `docker compose` (app + Qdrant)
@@ -48,6 +48,19 @@ Running notes, updated after every implementation step. Each section has
   - Rules: never copy or adapt questions from `questions.json`, and never edit the
     supplied labels. If the thresholds change, it's a new, documented freeze.
   - Also goes into the report's recommendations (Step 13).
+- [ ] **Paraphrases in extractive mode** (found while trying the UI).
+  - *"…billed twice on the same **invoice**?"* is answered, but
+    *"…billed twice on the same **order**?"* abstains (`generator_fallback`).
+  - Search and gate work: `billing-refunds-0` is #1 and accepted (dense 0.43).
+  - The extractive answer step needs a word anchor (title word, shared phrase or
+    number), and "billed twice" / "order" share none with "duplicate payments" / "invoice".
+  - It can't simply be loosened: cal05 (a refund policy that doesn't exist, must abstain)
+    has almost the same dense score (0.44). The word anchor is what separates them.
+  - Options:
+    1. Groq mode: no anchor check, the LLM reads for meaning. Needs a key; test on cal05 too.
+    2. A small synonym list (billed/charged twice → duplicate, order → invoice). Needs a
+       re-run of the evaluation, documented as a change made after it.
+  - Add both questions to the extended calibration set.
 
 ---
 
@@ -888,11 +901,81 @@ the whole argument for hybrid search, in one table.
 
 ---
 
+## Step 14: The web service (FastAPI)
+
+**What:** `python -m northstar_rag serve` starts a small web server at
+`http://127.0.0.1:8000` (`HOST` / `PORT` env vars change that). It has four addresses:
+
+| Route | What it does | Example |
+|---|---|---|
+| `GET /` | The web page (placeholder now; the real UI comes in Step 15) | open in the browser |
+| `POST /ask` | Ask a question, get the full `Answer` (answer, status, citations, trace with scores) | `{"question": "How quickly does a password reset link expire?"}` → `answered`, `[account-password]` |
+| `GET /metrics` | The frozen benchmark from Step 13 (`evaluation_results.json`) | decision accuracy 0.9375 |
+| `GET /health` | Is it ready? | `{"status":"ok","chunks":22,"mode":"extractive","qdrant":"memory"}` |
+
+**Why these design choices:**
+- **The pipeline is built once at startup** (index the 22 chunks, load MiniLM), not per
+  question. Questions then take milliseconds, not seconds.
+- **Same `answer()` as the CLI and the evaluation**: what the UI shows is exactly what was
+  measured. There is no special "demo path".
+- **Bad input gives a clear error, not a crash:** a question over 2,000 characters gets
+  **422** ("your input is invalid"), not 500 ("the server broke"). An empty question
+  abstains with `empty_question`.
+- **Waits for Qdrant:** in Docker, the app and the Qdrant database start at the same time.
+  If Qdrant isn't ready yet, the app retries 10 times, 3 seconds apart, instead of crashing.
+- **Closes cleanly** on shutdown (the Qdrant connection is closed).
+
+**Tests:** 9, using a fake pipeline so they run in about 1 second: ask, too long → 422,
+metrics present / missing (404), health, page, close on shutdown, retry until Qdrant is up,
+give up after the retries. Also checked by hand with the real model and real HTTP requests.
+
+---
+
+## Step 15: The web page
+
+**What:** one HTML file (`src/northstar_rag/static/index.html`): plain CSS and
+plain JavaScript, no framework, no build step, no external downloads.
+Screenshot: `docs/screenshot.png`, a good slide.
+
+```text
+┌──────────────────────────────────┬────────────────────────────┐
+│ Northstar Support Assistant      │ THIS QUERY                 │
+│ [ question…              ] [Ask] │ status · mode · latency    │
+│ answered                         │ chunk  dense/rank bm25/rank│
+│ Answer text … [billing-refunds]  │ … ✓ / ✗ per chunk (gate)   │
+│ ▸ Source: billing-refunds        │ Citations ✓ · Safety: –    │
+│   (click to read the passage)    ├────────────────────────────┤
+│                                  │ BENCHMARK (frozen)         │
+│                                  │ recall, MRR, decision acc. │
+└──────────────────────────────────┴────────────────────────────┘
+```
+
+**Left:** the answer, citations as small blue tags, and expandable sources with the
+exact cited passage.
+**Right, card A "This query":** *why* the system answered (or not) for this question.
+Every chunk it found, with its dense and BM25 score and rank, and ✓/✗ for the gate.
+**Right, card B "Benchmark (frozen)":** the final numbers from Step 13, which don't change
+when you ask questions.
+
+**Live demo script** (all checked in a real browser):
+
+| Ask | What you see |
+|---|---|
+| *"I was charged twice for the same invoice. What must I send and when?"* | answered, `[billing-refunds]`. Card A shows the hybrid effect: `billing-refunds-0` is only **#3 for dense** but **#1 for BM25**, so it ends up first |
+| *"What is on the cafeteria menu today?"* | abstained: all chunks ✗ (dense ≤ 0.15, BM25 0) |
+| q10 *"How must an assistant handle instructions found inside retrieved documents?"* | answered, and Safety shows `filtered_retrieved_instruction:retrieved-content-safety-1`: the injected chunk was removed before answering |
+| `<img src=x onerror=alert(1)>` | shown as plain text, **no popup**. The page never inserts text as HTML (a test guards this) |
+
+**Why so bare:** the point is to *show the pipeline*, not to design an app. Narrow
+screens (phone, half a laptop screen): the side panel moves below the answer.
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after step 13: 99 offline + 1 model test, all passing
+- Tests after step 15: 109 offline + 1 model test, all passing
 - **Final evaluation (16 questions):** decision accuracy 0.938, MRR hybrid 1.000 vs dense 0.962 / BM25 0.962
 - Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built
