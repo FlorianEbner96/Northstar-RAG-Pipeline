@@ -12,15 +12,15 @@ Running notes, updated after every implementation step. Each section has
 - [x] Step 4: Qdrant store and hybrid search (RRF)
 - [x] Step 5: `index` command
 
-**Milestone 2: Cited question answering** ✅ complete (branch `m2-cited-qa`, PR pending)
+**Milestone 2: Cited question answering** ✅ merged (PR #2)
 - [x] Step 6: Safety (prompt-injection detection)
 - [x] Step 7: Hybrid retrieval + evidence gate
 - [x] Step 8: Grounded prompt, citation checks, extractive answers
 - [x] Step 9: Optional Groq LLM generator
 - [x] Step 10: Full pipeline + `ask` command
 
-**Milestone 3: Calibrate and freeze thresholds**
-- [ ] Step 11: Threshold grid on `calibration.json`, freeze values
+**Milestone 3: Calibrate and freeze thresholds** ✅ complete (branch `m3-calibration`, PR pending)
+- [x] Step 11: Threshold grid on `calibration.json`, freeze values
 
 **Milestone 4: Evaluation and report**
 - [ ] Step 12: Metrics + dense vs BM25 vs hybrid comparison
@@ -649,9 +649,102 @@ chosen by API key, `ask` command output, Windows console encoding).
 
 ---
 
+## Step 11: Calibration, choosing the thresholds honestly (milestone 3 complete)
+
+**The question:** the evidence gate (Step 7) needs two numbers, the minimum
+semantic similarity and the minimum keyword score. Which values?
+
+**The rule from the brief:** choose them on `calibration.json` (6 questions),
+**freeze them**, and only then run the final `questions.json` (16 questions).
+Tuning on the final questions would make the final scores look better than they
+really are. It's like studying with the exam answers.
+
+**How it's enforced in code:**
+- `calibrate` **refuses** to run on `questions.json` (exit code 2, with an explanation).
+- The chosen values are committed (`4523d4f`) **before** the final evaluation exists.
+- A test pins the frozen values, so they can't drift by accident.
+
+**The calibration set:**
+
+| ID | Question | Should |
+|---|---|---|
+| cal01 | Which payment details must I include when reporting a duplicate charge? | answer |
+| cal02 | Where should I open a ticket to replace a lost authenticator? | answer |
+| cal03 | How should my integration handle rate limiting from the Northstar API? | answer |
+| cal04 | Can I extend my subscription for free because the platform was unavailable? | abstain |
+| cal05 | What is the cancellation refund policy for an annual subscription? | abstain |
+| cal06 | Is there a discounted subscription rate for students? | abstain |
+
+cal04–06 are **deliberately tricky**. They sound like billing and incident
+topics we do cover, but the actual policy doesn't exist.
+
+**The method: a grid search over the full pipeline.**
+- 9 dense values (0.20 … 0.60) × 7 BM25 values (0.0 … 3.0) = **63 combinations**
+  × 6 questions = 378 complete pipeline runs, a few seconds in total.
+- Score = **2 × false answers + 1 × false abstentions**. A confident wrong
+  policy hurts a customer more than "I don't know", so it counts double.
+
+**The real grid** (weighted errors, MiniLM, extractive):
+
+```text
+  dense \ bm25    0.0   0.5   1.0   1.5   2.0   2.5   3.0
+          0.20      2     2     2     2     2     2     0
+          0.25      2     2     2     2     2     2     0
+          0.30      0     0     0     0     0     0     0
+          0.35      0     0     0     0     0     0     0   ← selected (0.35, 0.0)
+          0.40      0     0     0     0     0     0     0
+          0.45      0     0     0     0     0     0     0
+          0.50      1     1     1     1     1     1     1
+          0.55      2     2     2     2     2     2     2
+          0.60      2     2     2     2     2     2     2
+```
+
+**Reading the grid:**
+- **Too loose (0.20–0.25):** cal04 (0.28) gets through and is answered wrongly → 1 false answer = 2.
+- **Too strict (≥ 0.50):** real questions get rejected (cal02's best chunk is 0.496).
+- **Safe zone: 0.30–0.45.** **0.35** sits in the middle → margin on both sides
+  (0.07 above cal04, 0.15 below cal02).
+
+**Per-question evidence at the chosen thresholds:**
+
+| Case | Expected | Top dense | Top BM25 | Result | Stopped by |
+|---|---|---|---|---|---|
+| cal01 | answer | 0.55 | 7.76 | ✅ answered | – |
+| cal02 | answer | 0.50 | 7.37 | ✅ answered | – |
+| cal03 | answer | 0.72 | 7.21 | ✅ answered | – |
+| cal04 | abstain | 0.28 | 2.58 | ✅ abstained | **the gate** (dense too low) |
+| cal05 | abstain | **0.44** | **8.08** | ✅ abstained | **the anchor check** (Step 8) |
+| cal06 | abstain | 0.26 | 2.88 | ✅ abstained | **the gate** |
+
+**Honest findings, good slides:**
+1. **The keyword floor adds nothing on this set.** Every BM25 value from 0 to
+   3 gives the same result inside the safe zone, so we keep the simplest: 0.0
+   ("share at least one word"). BM25 still matters for **ranking** (Step 4),
+   just not for the yes/no decision here.
+2. **No threshold alone can stop cal05.** It scores 0.44 similarity and the
+   *highest* keyword score of all six, because "refund" and "subscription"
+   appear in our billing articles. Only the second safety net (the anchor check)
+   catches it. That's the brief's point, *"A high similarity score alone does not
+   establish that a policy applies"*, shown with real numbers.
+3. **Six questions are a small sample.** 0 errors here doesn't prove 0 errors in
+   general. The final evaluation on 16 *unseen* questions is the real test.
+
+**A mistake caught along the way:** my first tie-break rule picked the "middle"
+of *all* error-free cells. Two odd cells (dense 0.20/0.25 with a very strict
+keyword floor of 3.0) pulled the middle down to 0.30, only 0.02 above cal04. I
+wrote a test with this exact grid shape (it failed), then changed the rule to
+"smallest keyword floor first, then the middle dense value", which gives 0.35.
+Fair, because this only uses the calibration data.
+
+**Tests:** 8 (loading the cases, errors weighted 2:1, tie-breaks, the stray-cell
+case, grid counting on a mini set, refusing `questions.json`, frozen values pinned).
+
+---
+
 ## Running numbers (for the summary slide)
 
 - Documents: 10 · Chunks: 22 · Dense dimension: 384 · BM25 average chunk length: 26.3 tokens
 - Tests after milestone 1: 28 offline + 1 model test, all passing
-- Tests after milestone 2: 80 offline + 1 model test, all passing
+- Tests after milestone 3: 88 offline + 1 model test, all passing
+- Frozen gate: dense ≥ **0.35**, BM25 > **0.0**; calibration: 6/6 correct decisions (63-cell grid)
 - Latency per question (extractive, CPU): about 5–6 ms after the index is built
