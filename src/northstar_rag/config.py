@@ -41,7 +41,8 @@ class Settings:
     top_k: int = 3
     candidate_k: int = 25
     rrf_k: int = 60
-    min_dense_score: float = 0.30
+    # Frozen gate thresholds, selected on calibration.json (see reports/calibration.json).
+    min_dense_score: float = 0.35
     min_bm25_score: float = 0.0
 
     def __post_init__(self) -> None:
@@ -82,6 +83,6 @@ class Settings:
             top_k=int(env("TOP_K") or 3),
             candidate_k=int(env("CANDIDATE_K") or 25),
             rrf_k=int(env("RRF_K") or 60),
-            min_dense_score=float(env("MIN_DENSE_SCORE") or 0.30),
+            min_dense_score=float(env("MIN_DENSE_SCORE") or 0.35),
             min_bm25_score=float(env("MIN_BM25_SCORE") or 0.0),
         )
