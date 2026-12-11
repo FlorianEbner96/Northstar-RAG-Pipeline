@@ -2,9 +2,11 @@
 
 import json
 from collections import Counter
+from pathlib import Path
 
 import click
 
+from .calibration import load_cases, run_grid, select
 from .config import Settings
 from .encoders import DenseEncoder, HashDenseEncoder, SentenceTransformerEncoder
 from .indexing import build_index
@@ -76,3 +78,86 @@ def ask(question: str, smoke: bool) -> None:
         )
     click.echo(f"Safety events: {', '.join(trace.safety_events) or '-'}")
     click.echo(f"Latency: {trace.latency_ms:.0f} ms")
+
+
+@cli.command()
+@click.option(
+    "--cases",
+    "cases_path",
+    default="data/evaluation/calibration.json",
+    show_default=True,
+    help="Labelled cases to calibrate on (never questions.json).",
+)
+@click.option("--smoke", is_flag=True, help="Use the offline hash encoder (tests only).")
+def calibrate(cases_path: str, smoke: bool) -> None:
+    """Score a grid of gate thresholds on the calibration set and suggest the best pair."""
+
+    settings = Settings.from_env()
+    path = settings.project_root / cases_path
+    if path.name == settings.questions_file.name:
+        raise click.UsageError(
+            "Refusing to calibrate on questions.json: thresholds must be chosen on "
+            "calibration.json and frozen before the final evaluation."
+        )
+    cases = load_cases(path)
+    pipeline = RAGPipeline(settings, dense=_dense_encoder(settings, smoke))
+    try:
+        rows = run_grid(pipeline, cases)
+        chosen = select(rows)
+        per_case = []
+        for case in cases:
+            hits, _ = pipeline.retriever.retrieve(case.question)
+            per_case.append(
+                {
+                    "id": case.id,
+                    "should_abstain": case.should_abstain,
+                    "top_dense": round(max((h.dense_score for h in hits), default=0.0), 4),
+                    "top_bm25": round(max((h.bm25_score for h in hits), default=0.0), 4),
+                    "status_at_chosen": pipeline.answer(
+                        case.question,
+                        min_dense_score=chosen.min_dense,
+                        min_bm25_score=chosen.min_bm25,
+                    ).status,
+                }
+            )
+    finally:
+        pipeline.close()
+
+    bm25_values = sorted({r.min_bm25 for r in rows})
+    click.echo("Weighted errors (2 x false answers + false abstentions):")
+    click.echo("  dense \\ bm25 " + "".join(f"{b:>6}" for b in bm25_values))
+    for dense in sorted({r.min_dense for r in rows}):
+        cells = {r.min_bm25: r.errors for r in rows if r.min_dense == dense}
+        click.echo(f"  {dense:>12.2f} " + "".join(f"{cells[b]:>6}" for b in bm25_values))
+    click.echo("Per case (top scores in the retrieved top-k):")
+    for item in per_case:
+        expected = "abstain" if item["should_abstain"] else "answer "
+        click.echo(
+            f"  {item['id']}  expected {expected}  top dense {item['top_dense']:.2f}"
+            f"  top bm25 {item['top_bm25']:5.2f}  -> {item['status_at_chosen']}"
+        )
+    click.echo(
+        f"Selected: MIN_DENSE_SCORE={chosen.min_dense}  MIN_BM25_SCORE={chosen.min_bm25}"
+        f"  (false answers {chosen.false_answers}, false abstentions {chosen.false_abstentions})"
+    )
+    if not smoke:
+        settings.reports_dir.mkdir(exist_ok=True)
+        out = settings.reports_dir / "calibration.json"
+        out.write_text(
+            json.dumps(
+                {
+                    "cases_file": Path(cases_path).as_posix(),
+                    "embedding_model": pipeline.dense.name,
+                    "generator": pipeline.generator.mode,
+                    "dense_grid": sorted({r.min_dense for r in rows}),
+                    "bm25_grid": bm25_values,
+                    "selected": chosen.model_dump(),
+                    "per_case": per_case,
+                    "rows": [r.model_dump() for r in rows],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        click.echo(f"Wrote {out.relative_to(settings.project_root).as_posix()}")

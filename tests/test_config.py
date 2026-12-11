@@ -43,3 +43,11 @@ def test_key_not_in_repr(monkeypatch, tmp_path):
 
     assert settings.groq_api_key == "secret-value"
     assert "secret-value" not in repr(settings)
+
+
+def test_frozen_gate_thresholds(tmp_path):
+    # Chosen on calibration.json (reports/calibration.json); changing them requires
+    # re-running calibration, never tuning on questions.json.
+    settings = Settings.from_env(tmp_path)
+
+    assert (settings.min_dense_score, settings.min_bm25_score) == (0.35, 0.0)
